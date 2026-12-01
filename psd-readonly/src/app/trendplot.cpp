@@ -21,11 +21,30 @@ void TrendPlot::clear()
     update();
 }
 
+void TrendPlot::setRawMode(bool rawMode)
+{
+    if (rawMode_ == rawMode)
+        return;
+    rawMode_ = rawMode;
+    setAccessibleName(rawMode ? QStringLiteral("最近十二秒的四路原始电压趋势") :
+                               QStringLiteral("最近十二秒的靶面 X 和 Y 趋势"));
+    clear();
+}
+
 void TrendPlot::append(const Observation& sample, Mode mode)
 {
     mode_ = mode;
     const auto time = plot::sampleTime(sample);
-    points_.push_back({time, sample.scan ? sample.scan->sequence : 0, sample.xyMm});
+    Point point{time, sample.scan ? sample.scan->sequence : 0};
+    if (rawMode_ && sample.scan) {
+        point.values = sample.scan->volts;
+        point.count = 4;
+    } else if (!rawMode_ && sample.xyMm) {
+        std::copy(sample.xyMm->begin(), sample.xyMm->end(), point.values.begin());
+        point.count = 2;
+    }
+    point.invalid = rawMode_ ? sample.quality != Quality::RawOnly : !sample.xyMm;
+    points_.push_back(point);
     while (points_.size() > 2'000 || points_.front().time < time - plot::window)
         points_.pop_front();
     update();
@@ -42,8 +61,9 @@ void TrendPlot::paintEvent(QPaintEvent*)
 
     double scale = 1.0;
     for (const auto& point : points_)
-        if (point.xy)
-            scale = std::max({scale, std::abs((*point.xy)[0]), std::abs((*point.xy)[1])});
+        for (std::size_t channel = 0; channel < point.count; ++channel)
+            if (std::isfinite(point.values[channel]))
+                scale = std::max(scale, std::abs(point.values[channel]));
     scale = plot::tickExtent(scale);
     auto font = p.font();
     font.setPointSizeF(8.5);
@@ -66,7 +86,7 @@ void TrendPlot::paintEvent(QPaintEvent*)
     if (points_.empty()) {
         p.setPen(plot::ink);
         p.drawText(axes.adjusted(12, 0, -12, 0), Qt::AlignCenter | Qt::TextWordWrap,
-                   QStringLiteral("开始采集或回放，查看位置变化"));
+                   rawMode_ ? QStringLiteral("等待原始电压") : QStringLiteral("开始采集或回放，查看位置变化"));
         return;
     }
 
@@ -78,26 +98,28 @@ void TrendPlot::paintEvent(QPaintEvent*)
     const Point* previous = nullptr;
     for (const auto& sample : points_) {
         const qreal x = xOf(sample.time);
-        if (!sample.xy) {
+        if (sample.invalid) {
             p.setPen(QPen(plot::invalid, 1.5));
             const qreal y = axes.bottom() - 7;
             p.drawLine(QPointF(x - 2, y - 2), QPointF(x + 2, y + 2));
             p.drawLine(QPointF(x - 2, y + 2), QPointF(x + 2, y - 2));
-        } else {
-            const bool link = mode_ == Mode::Continuous && previous && previous->xy &&
-                              sample.sequence > previous->sequence && sample.sequence - previous->sequence == 1 &&
-                              sample.time - previous->time <= 250 * ms;
-            for (std::size_t axis = 0; axis < 2; ++axis) {
-                const auto color = axis == 0 ? plot::xColor : plot::yColor;
-                const QPointF current(x, yOf((*sample.xy)[axis]));
+        }
+        const bool link = !rawMode_ && mode_ == Mode::Continuous && previous && previous->count == 2 &&
+                          sample.sequence > previous->sequence && sample.sequence - previous->sequence == 1 &&
+                          sample.time - previous->time <= 250 * ms;
+        for (std::size_t i = 0; i < sample.count; ++i) {
+            if (!std::isfinite(sample.values[i]))
+                continue;
+            const auto color = plot::channelColors[i];
+            const QPointF current(x, yOf(sample.values[i]));
+            if (link) {
                 p.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap));
-                if (link)
-                    p.drawLine(QPointF(xOf(previous->time), yOf((*previous->xy)[axis])), current);
-                else {
-                    p.setBrush(color);
-                    const qreal r = mode_ == Mode::Continuous ? 1.9 : 2.6;
-                    p.drawEllipse(current, r, r);
-                }
+                p.drawLine(QPointF(xOf(previous->time), yOf(previous->values[i])), current);
+            } else {
+                p.setPen(Qt::NoPen);
+                p.setBrush(color);
+                const qreal r = mode_ == Mode::Continuous ? 2.1 : 3.0;
+                p.drawEllipse(current, r, r);
             }
         }
         previous = &sample;

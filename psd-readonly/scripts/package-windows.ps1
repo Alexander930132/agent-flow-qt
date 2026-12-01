@@ -30,4 +30,7 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $outputPath 'pla
 
 Copy-Item -LiteralPath (Join-Path $project 'examples/1hz-demo.psdlog') -Destination $outputPath
 Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $outputPath
+$docsPath = Join-Path $outputPath 'docs'
+New-Item -ItemType Directory -Path $docsPath -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $project 'docs/art-ai.md') -Destination $docsPath
 Get-Item -LiteralPath $exe

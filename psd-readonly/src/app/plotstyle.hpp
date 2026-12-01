@@ -17,6 +17,7 @@ inline const QColor zeroLine("#516276");
 inline const QColor ink("#a8b5c7");
 inline const QColor xColor("#ffb46b");
 inline const QColor yColor("#b5a9ff");
+inline const std::array<QColor, 4> channelColors{xColor, yColor, QColor("#62cfb4"), QColor("#79b9f6")};
 inline const QColor invalid("#ef9b74");
 
 inline Ns sampleTime(const Observation& observation)

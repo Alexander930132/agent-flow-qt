@@ -11,7 +11,7 @@ class LogWriter {
 public:
     bool open(const QString& path, const Session& session, QString* error);
     bool append(const Event& event, QString* error);
-    bool finish(QString* error);
+    bool finish(QString* error, const QString& interruption = {});
     bool isOpen() const { return file_.isOpen(); }
 
 private:

@@ -74,6 +74,17 @@ Position measure(const Scan& scan, const Calibration& c)
     return {Quality::Valid, xy};
 }
 
+Position inspectRawArtScan(const Scan& scan)
+{
+    if (!rawSum(scan))
+        return {Quality::BadSample};
+    // Fixed ±10 V differential input. An optical threshold requires a real calibration.
+    if (std::any_of(scan.volts.begin(), scan.volts.end(),
+                    [](double voltage) { return std::abs(voltage) >= 9.99; }))
+        return {Quality::Saturated};
+    return {Quality::RawOnly};
+}
+
 Observation observeShot(const Shot& shot, const Calibration& calibration)
 {
     Observation result{};
@@ -155,7 +166,29 @@ bool validSession(const Session& session)
 {
     return !modeKey(session.mode).isEmpty() && !session.source.trimmed().isEmpty() &&
            session.source.size() <= 128 && session.originUtcMs > 0 &&
-           session.originUtcMs <= 253'370'764'800'000LL && validCalibration(session.calibration);
+           session.originUtcMs <= 253'370'764'800'000LL &&
+           (session.artInput ? session.mode == Mode::Continuous && validArtInput(*session.artInput) :
+                              validCalibration(session.calibration));
+}
+
+Calibration uncalibratedArtInput()
+{
+    Calibration result{};
+    result.version = QStringLiteral("未标定");
+    return result;
+}
+
+bool validArtInput(const ArtInput& input)
+{
+    auto channels = input.channels;
+    std::sort(channels.begin(), channels.end());
+    const int count = input.model == QStringLiteral("USB3150") ? 16 :
+                      input.model == QStringLiteral("USB3132A") ? 8 : 0;
+    return count > 0 && !input.device.trimmed().isEmpty() && input.device.size() <= 64 &&
+           channels.front() >= 0 && channels.back() < count &&
+           std::adjacent_find(channels.begin(), channels.end()) == channels.end() &&
+           finite(input.scansPerSecond) && input.scansPerSecond > 0 &&
+           input.scansPerSecond <= 62'500;
 }
 
 Ns eventTime(const Event& event)
@@ -203,7 +236,9 @@ std::optional<Observation> Processor::accept(const Event& event, QString* error)
     if (const auto* scan = std::get_if<Scan>(&event)) {
         if (session_.mode != Mode::Continuous || !checkOrder(*scan))
             return fail("连续扫描与采集模式不符，或采样序号／时间有误。");
-        const auto pos = measure(*scan, session_.calibration);
+        if (session_.artInput && scan->offsetsNs)
+            return fail("ART 原始电压记录不应包含未经测定的逐路转换时间。");
+        const auto pos = session_.artInput ? inspectRawArtScan(*scan) : measure(*scan, session_.calibration);
         result = {pos.quality, lastConversion(*scan), {}, {}, *scan, rawSum(*scan), pos.xyMm};
     } else {
         const auto& shot = std::get<Shot>(event);

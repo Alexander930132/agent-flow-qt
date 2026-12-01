@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/artdaq.hpp"
 #include "core/recording.hpp"
 #include "core/simulator.hpp"
 
@@ -21,6 +22,7 @@ struct ViewState {
     qint64 originUtcMs{};
     QString replayPath;
     QString recordingPath;
+    std::optional<ArtInput> artInput{};
 };
 
 class SessionWorker final : public QObject {
@@ -29,6 +31,8 @@ class SessionWorker final : public QObject {
 public:
     explicit SessionWorker(QObject* parent = nullptr);
     void startLive(Mode mode, Scenario scenario);
+    void probeArt();
+    void startArt(const ArtInput& input);
     void stopLive();
     void setScenario(Scenario scenario);
     void simulateEdge();
@@ -46,12 +50,16 @@ signals:
     void clearScreen();
     void observation(const psd::Observation& sample, qint64 liveAgeNs);
     void notice(const QString& message, bool error);
+    void artDiscovered(const psd::ArtDiscovery& discovery);
 
 private:
     void pump();
     void pumpLive();
     void pumpReplay();
-    void consumeReplay();
+    void consumeReplay(bool publish = true);
+    void beginSession(std::unique_ptr<CaptureSource> source, Session session);
+    void endLive(const QString& interruption = {});
+    void finishRecording(const QString& interruption = {});
     void endReplay(const QString& error = {});
     void setReplayActivity(Activity activity);
     Ns playbackNow() const;
@@ -65,6 +73,7 @@ private:
     QElapsedTimer clock_;
     std::unique_ptr<LogWriter> writer_;
     Ns recordFromNs_{};
+    Ns lastUiNs_{};
     std::unique_ptr<LogReader> reader_;
     std::optional<Observation> next_;
     Ns playPositionNs_{};
@@ -74,3 +83,4 @@ private:
 
 Q_DECLARE_METATYPE(psd::ViewState)
 Q_DECLARE_METATYPE(psd::Observation)
+Q_DECLARE_METATYPE(psd::ArtDiscovery)

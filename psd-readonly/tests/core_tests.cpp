@@ -1,4 +1,5 @@
 #include "core/recording.hpp"
+#include "core/artdaq.hpp"
 #include "core/simulator.hpp"
 
 #include <QTemporaryDir>
@@ -31,6 +32,7 @@ private slots:
     void oneCoherentScanPerTrigger();
     void simulatedClocksAndLossOfLight();
     void logRoundTripAndTruncation();
+    void artRawLogAndInterruption();
 };
 
 void CoreTests::calibrationAndInvalidData()
@@ -216,6 +218,63 @@ void CoreTests::logRoundTripAndTruncation()
     QCOMPARE(reader.next(loaded, &error), LogReader::Read::EventReady);
     QCOMPARE(reader.next(loaded, &error), LogReader::Read::Error);
     QVERIFY(!error.isEmpty());
+}
+
+void CoreTests::artRawLogAndInterruption()
+{
+    const ArtInput input{QStringLiteral("Dev2"), QStringLiteral("USB3150"), {1, 2, 6, 7}, 10'000, false};
+    QVERIFY(validArtInput(input));
+    auto duplicate = input;
+    duplicate.channels[2] = 1;
+    QVERIFY(!validArtInput(duplicate));
+    auto range = input;
+    range.model = QStringLiteral("USB3132A");
+    range.channels[3] = 8;
+    QVERIFY(!validArtInput(range));
+    ArtDaqSource unqualified(input);
+    QString error;
+    QVERIFY(!unqualified.start(Mode::External, &error));
+    QVERIFY(error.contains(QStringLiteral("连续")));
+
+    const Session recorded{Mode::Continuous, QStringLiteral("ART-DAQ"), 1'790'000'000'000,
+                           uncalibratedArtInput(), input};
+    Processor measure(recorded);
+    Scan first{1, 0, {0.3, 0.4, -0.5, 0.6}, {}};
+    auto result = measure.accept(first, &error);
+    QVERIFY2(result && !result->xyMm && result->rawSumV, qPrintable(error));
+    QCOMPARE(result->quality, Quality::RawOnly);
+    Scan secondScan{2, 100 * us, {1.1, 9.999, 0.9, 0.7}, {}};
+    result = measure.accept(secondScan, &error);
+    QVERIFY(result && !result->xyMm);
+    QCOMPARE(result->quality, Quality::Saturated);
+    auto invented = scan(3, 200 * us);
+    QVERIFY(!measure.accept(invented, &error));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(QStringLiteral("art.psdlog"));
+    LogWriter writer;
+    QVERIFY2(writer.open(path, recorded, &error), qPrintable(error));
+    QVERIFY(writer.append(first, &error));
+    QVERIFY(writer.append(secondScan, &error));
+    QVERIFY(writer.finish(&error, QStringLiteral("测试断开")));
+    LogReader reader;
+    Session restored{};
+    QVERIFY2(reader.open(path, restored, &error), qPrintable(error));
+    QVERIFY(restored.artInput);
+    QCOMPARE(restored.artInput->model, input.model);
+    QCOMPARE(restored.artInput->channels, input.channels);
+    QCOMPARE(restored.artInput->scansPerSecond, input.scansPerSecond);
+    QVERIFY(restored.artInput->virtualDevice && !*restored.artInput->virtualDevice);
+    Event event;
+    Processor replay(restored);
+    QCOMPARE(reader.next(event, &error), LogReader::Read::EventReady);
+    result = replay.accept(event, &error);
+    QVERIFY2(result && !result->xyMm && result->scan && !result->scan->offsetsNs, qPrintable(error));
+    QCOMPARE(result->scan->volts, first.volts);
+    QCOMPARE(reader.next(event, &error), LogReader::Read::EventReady);
+    QCOMPARE(reader.next(event, &error), LogReader::Read::Error);
+    QVERIFY(error.contains(QStringLiteral("测试断开")));
 }
 
 QTEST_GUILESS_MAIN(CoreTests)

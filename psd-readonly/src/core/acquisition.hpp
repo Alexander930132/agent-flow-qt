@@ -59,16 +59,25 @@ struct Calibration {
     Ns maxScanSpanNs{};
 };
 
+struct ArtInput {
+    QString device;
+    QString model;
+    std::array<int, 4> channels{};
+    double scansPerSecond{};
+    std::optional<bool> virtualDevice;
+};
+
 struct Session {
     Mode mode{};
     QString source;
     qint64 originUtcMs{};
     Calibration calibration;
+    std::optional<ArtInput> artInput{};
 };
 
 enum class Quality {
     Valid, NoLight, Saturated, BadSample, OutsideCalibration,
-    ScanTiming, WindowIncomplete, WindowUnverified, NoCoherentScan
+    ScanTiming, WindowIncomplete, WindowUnverified, NoCoherentScan, RawOnly
 };
 
 struct Observation {
@@ -84,6 +93,8 @@ struct Observation {
 QString modeKey(Mode mode);
 std::optional<Mode> modeFromKey(const QString& key);
 bool validCalibration(const Calibration& calibration);
+Calibration uncalibratedArtInput();
+bool validArtInput(const ArtInput& input);
 bool validSession(const Session& session);
 Ns eventTime(const Event& event);
 Ns lastConversion(const Scan& scan);
@@ -111,8 +122,9 @@ class CaptureSource {
 public:
     virtual ~CaptureSource() = default;
     virtual QString name() const = 0;
-    virtual void start(Mode mode) = 0;
+    virtual bool start(Mode mode, QString* error = nullptr) = 0;
     virtual std::vector<Event> poll(Ns elapsedNs) = 0;
+    virtual QString error() const { return {}; }
     virtual void stop() = 0;
 };
 

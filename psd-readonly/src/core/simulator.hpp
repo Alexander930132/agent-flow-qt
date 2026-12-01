@@ -10,7 +10,7 @@ Calibration simulatedCalibration();
 class Simulator final : public CaptureSource {
 public:
     QString name() const override;
-    void start(Mode mode) override;
+    bool start(Mode mode, QString* error = nullptr) override;
     std::vector<Event> poll(Ns elapsedNs) override;
     void stop() override;
 

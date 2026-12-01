@@ -12,6 +12,7 @@ class TrendPlot final : public QWidget {
 public:
     explicit TrendPlot(QWidget* parent = nullptr);
     void clear();
+    void setRawMode(bool rawMode);
     void append(const Observation& observation, Mode mode);
 
 protected:
@@ -21,10 +22,13 @@ private:
     struct Point {
         Ns time;
         Id sequence;
-        std::optional<std::array<double, 2>> xy;
+        std::array<double, 4> values{};
+        std::size_t count{};
+        bool invalid{};
     };
     std::deque<Point> points_;
     Mode mode_{};
+    bool rawMode_{};
 };
 
 }  // namespace psd

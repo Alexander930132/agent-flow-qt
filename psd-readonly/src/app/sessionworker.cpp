@@ -7,14 +7,15 @@
 #include <utility>
 
 namespace psd {
+namespace {
+constexpr Ns artUiInterval = 40 * ms;
+}
 
 SessionWorker::SessionWorker(QObject* parent) : QObject(parent), timer_(new QTimer(this))
 {
     qRegisterMetaType<ViewState>();
     qRegisterMetaType<Observation>();
-    auto sim = std::make_unique<Simulator>();
-    simulator_ = sim.get();
-    source_ = std::move(sim);
+    qRegisterMetaType<ArtDiscovery>();
     timer_->setTimerType(Qt::PreciseTimer);
     timer_->setInterval(8);
     connect(timer_, &QTimer::timeout, this, &SessionWorker::pump);
@@ -24,12 +25,46 @@ void SessionWorker::startLive(Mode mode, Scenario scenario)
 {
     if (state_.activity != Activity::Idle)
         return;
-    Session session{mode, source_->name(), QDateTime::currentMSecsSinceEpoch(), simulatedCalibration()};
+    auto sim = std::make_unique<Simulator>();
+    sim->setScenario(scenario);
+    sim->start(mode);
+    simulator_ = sim.get();
+    Session session{mode, sim->name(), QDateTime::currentMSecsSinceEpoch(), simulatedCalibration()};
+    beginSession(std::move(sim), std::move(session));
+}
+
+void SessionWorker::probeArt()
+{
+    if (state_.activity == Activity::Idle)
+        emit artDiscovered(ArtDaqSource::discover());
+    else
+        emit artDiscovered({false, {}, QStringLiteral("请退出当前采集或回放后刷新设备。")});
+}
+
+void SessionWorker::startArt(const ArtInput& input)
+{
+    if (state_.activity != Activity::Idle)
+        return;
+    auto source = std::make_unique<ArtDaqSource>(input);
+    QString error;
+    if (!source->start(Mode::Continuous, &error)) {
+        emit notice(error, true);
+        return;
+    }
+    Session session{Mode::Continuous, source->name(), QDateTime::currentMSecsSinceEpoch(),
+                    uncalibratedArtInput(), source->input()};
+    emit notice(QStringLiteral("ART-DAQ AI 任务已启动，正在等待数据。"), false);
+    beginSession(std::move(source), std::move(session));
+}
+
+void SessionWorker::beginSession(std::unique_ptr<CaptureSource> source, Session session)
+{
+    source_ = std::move(source);
     processor_.emplace(session);
     clock_.start();
-    simulator_->setScenario(scenario);
-    source_->start(mode);
-    state_ = {Activity::Live, mode, session.calibration.version, session.originUtcMs, {}, {}};
+    lastUiNs_ = -artUiInterval;
+    state_ = {Activity::Live, session.mode, session.calibration.version,
+              session.originUtcMs, {}, {}, session.artInput};
     emit clearScreen();
     emit stateChanged(state_);
     timer_->start();
@@ -38,30 +73,41 @@ void SessionWorker::startLive(Mode mode, Scenario scenario)
 
 void SessionWorker::stopLive()
 {
+    endLive();
+}
+
+void SessionWorker::endLive(const QString& interruption)
+{
     if (state_.activity != Activity::Live)
         return;
-    stopRecording();
+    finishRecording(interruption);
     timer_->stop();
     source_->stop();
+    source_.reset();
+    simulator_ = nullptr;
     processor_.reset();
     state_ = {};
     emit clearScreen();
     emit stateChanged(state_);
+    if (!interruption.isEmpty())
+        emit notice(interruption, true);
 }
 
 void SessionWorker::setScenario(Scenario scenario)
 {
-    if (state_.activity == Activity::Live)
+    if (state_.activity == Activity::Live && simulator_) {
         pumpLive();
-    simulator_->setScenario(scenario);
+        if (simulator_)
+            simulator_->setScenario(scenario);
+    }
 }
 
 void SessionWorker::simulateEdge()
 {
-    if (state_.activity != Activity::Live || state_.mode != Mode::External)
+    if (state_.activity != Activity::Live || state_.mode != Mode::External || !simulator_)
         return;
     pumpLive();
-    if (state_.activity == Activity::Live && !simulator_->injectEdge(clock_.nsecsElapsed()))
+    if (simulator_ && !simulator_->injectEdge(clock_.nsecsElapsed()))
         emit notice(QStringLiteral("上一发触发窗口尚未结束。"), false);
 }
 
@@ -75,7 +121,8 @@ void SessionWorker::startRecording(const QString& path)
         emit notice(error, true);
         return;
     }
-    recordFromNs_ = clock_.nsecsElapsed();
+    // An ART file starts with the next unread scan; its UTC origin is an estimate.
+    recordFromNs_ = state_.artInput ? 0 : clock_.nsecsElapsed();
     writer_ = std::move(writer);
     state_.recordingPath = path;
     emit stateChanged(state_);
@@ -84,15 +131,22 @@ void SessionWorker::startRecording(const QString& path)
 
 void SessionWorker::stopRecording()
 {
+    finishRecording();
+}
+
+void SessionWorker::finishRecording(const QString& interruption)
+{
     if (!writer_)
         return;
     QString error;
     const auto file = QFileInfo(state_.recordingPath).fileName();
-    const bool ok = writer_->finish(&error);
+    const bool ok = writer_->finish(&error, interruption);
     writer_.reset();
     state_.recordingPath.clear();
     emit stateChanged(state_);
-    emit notice(ok ? QStringLiteral("已保存 %1").arg(file) : error, !ok);
+    const auto saved = interruption.isEmpty() ? QStringLiteral("已保存 %1") :
+                                                QStringLiteral("已保留中断前的记录 %1");
+    emit notice(ok ? saved.arg(file) : error, !ok || !interruption.isEmpty());
 }
 
 void SessionWorker::pump()
@@ -105,12 +159,13 @@ void SessionWorker::pump()
 
 void SessionWorker::pumpLive()
 {
+    const bool art = state_.artInput.has_value();
+    std::optional<Observation> display;
     for (const auto& event : source_->poll(clock_.nsecsElapsed())) {
         QString error;
         const auto result = processor_->accept(event, &error);
         if (!result) {
-            stopLive();
-            emit notice(error, true);
+            endLive(error);
             return;
         }
         const auto* shot = std::get_if<Shot>(&event);
@@ -121,8 +176,22 @@ void SessionWorker::pumpLive()
             emit stateChanged(state_);
             emit notice(error, true);
         }
-        const Ns sampled = result->scan ? result->scan->firstNs : result->availableNs;
-        emit observation(*result, std::max(Ns{}, clock_.nsecsElapsed() - sampled));
+        if (art)
+            display = *result;
+        else {
+            const Ns sampled = result->scan ? result->scan->firstNs : result->availableNs;
+            emit observation(*result, std::max(Ns{}, clock_.nsecsElapsed() - sampled));
+        }
+    }
+    if (const auto error = source_->error(); !error.isEmpty()) {
+        endLive(error);
+        return;
+    }
+    const auto now = clock_.nsecsElapsed();
+    if (display && now - lastUiNs_ >= artUiInterval) {
+        lastUiNs_ = now;
+        // Hardware sample spacing is known; the PC wall/monotonic anchor is approximate.
+        emit observation(*display, 0);
     }
 }
 
@@ -164,7 +233,7 @@ void SessionWorker::openReplay(const QString& path)
     next_.reset();
     playPositionNs_ = 0;
     state_ = {Activity::ReplayPaused, session.mode, session.calibration.version,
-              session.originUtcMs, path, {}};
+              session.originUtcMs, path, {}, session.artInput};
     emit clearScreen();
     if (read == LogReader::Read::End) {
         endReplay();
@@ -212,6 +281,7 @@ void SessionWorker::togglePlayback()
         setReplayActivity(Activity::ReplayPaused);
     } else if (state_.activity == Activity::ReplayPaused && next_) {
         clock_.start();
+        lastUiNs_ = -artUiInterval;
         setReplayActivity(Activity::ReplayPlaying);
         pumpReplay();
     }
@@ -236,14 +306,30 @@ void SessionWorker::rewindPlayback()
 void SessionWorker::pumpReplay()
 {
     const Ns target = playbackNow();
-    for (int i = 0; i < 256 && next_ && next_->availableNs <= target; ++i)
-        consumeReplay();
+    if (!state_.artInput) {
+        for (int i = 0; i < 256 && next_ && next_->availableNs <= target; ++i)
+            consumeReplay();
+        return;
+    }
+    const auto elapsed = clock_.nsecsElapsed();
+    if (elapsed - lastUiNs_ < artUiInterval)
+        return;
+    std::optional<Observation> display;
+    for (int i = 0; i < 1'024 && next_ && next_->availableNs <= target; ++i) {
+        display = *next_;
+        consumeReplay(false);
+    }
+    if (display) {
+        lastUiNs_ = elapsed;
+        emit observation(*display, 0);
+    }
 }
 
-void SessionWorker::consumeReplay()
+void SessionWorker::consumeReplay(bool publish)
 {
     QString error;
-    emit observation(*next_, 0);
+    if (publish)
+        emit observation(*next_, 0);
     Event event;
     switch (reader_->next(event, &error)) {
     case LogReader::Read::End: endReplay(); break;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PsdReadOnly VERSION 0.2.0 LANGUAGES CXX)
+project(PsdReadOnly VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,7 @@ endfunction()
 
 add_library(psd_core STATIC
     src/core/acquisition.cpp
+    src/core/artdaq.cpp
     src/core/simulator.cpp
     src/core/recording.cpp
 )
@@ -26,6 +27,8 @@ target_link_libraries(psd_core PUBLIC Qt6::Core)
 psd_warnings(psd_core)
 
 add_library(psd_widgets STATIC
+    src/app/artdialog.cpp
+    src/app/artdialog.hpp
     src/app/sessionworker.cpp
     src/app/sessionworker.hpp
     src/app/mainwindow.cpp

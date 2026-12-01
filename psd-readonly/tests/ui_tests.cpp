@@ -1,11 +1,14 @@
 #include "app/mainwindow.hpp"
+#include "app/artdialog.hpp"
 #include "app/spotplot.hpp"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFontDatabase>
 #include <QLabel>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStyleFactory>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -43,6 +46,9 @@ private slots:
     void liveRecordAndReplay();
     void periodicSnapshotExpires();
     void bundledExample();
+    void artDeviceSelection();
+    void artRawReplay();
+    void installedArtDriverProbe();
 };
 
 void UiTests::initTestCase()
@@ -178,6 +184,96 @@ void UiTests::bundledExample()
         QCOMPARE(value(window, "positionX") != blank, i == 0 || i == 3);
     }
     QTRY_VERIFY(value(window, "sourceBadge").endsWith(QStringLiteral("已结束")));
+}
+
+void UiTests::artDeviceSelection()
+{
+    ArtDialog dialog;
+    const auto* start = dialog.findChild<QPushButton*>(QStringLiteral("artStart"));
+    auto* confirmed = dialog.findChild<QCheckBox*>(QStringLiteral("artWiringConfirmed"));
+    auto* rate = dialog.findChild<QSpinBox*>(QStringLiteral("artRate"));
+    auto* route = dialog.findChild<QSpinBox*>(QStringLiteral("artChannel3"));
+    QVERIFY(start && confirmed && rate && route);
+    dialog.setDiscovery({true, {}, {}});
+    QVERIFY(!start->isEnabled());
+    dialog.setDiscovery({true, {{QStringLiteral("Dev1"), QStringLiteral("USB3150"), false, 250'000, 22'000}}, {}});
+    QCOMPARE(rate->maximum(), 5'500);
+    QVERIFY(!start->isEnabled());
+    route->setValue(0);
+    confirmed->setChecked(true);
+    QVERIFY(!start->isEnabled());
+    route->setValue(7);
+    QVERIFY(!confirmed->isChecked());
+    confirmed->setChecked(true);
+    QVERIFY(start->isEnabled());
+    QVERIFY(dialog.selected());
+    QCOMPARE(dialog.selected()->channels[3], 7);
+}
+
+void UiTests::artRawReplay()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto file = dir.filePath(QStringLiteral("art.psdlog"));
+    const ArtInput art{QStringLiteral("Dev8"), QStringLiteral("USB3150"), {1, 2, 6, 7}, 10'000, {}};
+    LogWriter writer;
+    QString error;
+    QVERIFY2(writer.open(file, {Mode::Continuous, QStringLiteral("ART-DAQ"), 1'790'000'000'000,
+                               uncalibratedArtInput(), art}, &error), qPrintable(error));
+    QVERIFY(writer.append(Scan{1, 0, {1.25, 2.5, -0.2, 4.0}, {}}, &error));
+    QVERIFY(writer.finish(&error));
+    MainWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen);
+    window.show();
+    window.loadReplay(file);
+    QTRY_VERIFY(button(window, "step")->isEnabled());
+    button(window, "step")->click();
+    QTRY_COMPARE(value(window, "measurementState"), QStringLiteral("有 AI 数据 · 未标定"));
+    QCOMPARE(value(window, "trendTitle"), QStringLiteral("四路电压趋势"));
+    QCOMPARE(value(window, "ai0"), QStringLiteral("1.2500"));
+    QCOMPARE(ui<QLabel>(window, "ai2")->accessibleName(), QStringLiteral("AI 6 V"));
+    QCOMPARE(value(window, "positionX"), blank);
+    QCOMPARE(value(window, "positionY"), blank);
+    QVERIFY(!ui<SpotPlot>(window, "spotPlot")->hasCurrentSample());
+    QVERIFY(ui<QLabel>(window, "timestamp")->toolTip().contains(QStringLiteral("主机估计")));
+}
+
+void UiTests::installedArtDriverProbe()
+{
+    if (!qEnvironmentVariableIsSet("PSD_QA_ART_DRIVER"))
+        QSKIP("Native ART-DAQ runtime is not required for the portable test suite.");
+    const auto discovered = ArtDaqSource::discover();
+    QVERIFY2(discovered.driverLoaded && discovered.error.isEmpty(), qPrintable(discovered.error));
+    qInfo("ART-DAQ enumerated %zu devices", discovered.devices.size());
+    // Exercise the actual modal dialog and queued SDK discovery without creating a task.
+    MainWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen);
+    window.show();
+    const auto screenshotDir = qEnvironmentVariable("PSD_QA_SCREENSHOT_DIR");
+    bool resultChecked = false;
+    bool saved = screenshotDir.isEmpty();
+    auto* poll = new QTimer(&window);
+    connect(poll, &QTimer::timeout, &window, [&] {
+        auto* dialog = window.findChild<ArtDialog*>();
+        if (!dialog)
+            return;
+        auto* status = dialog->findChild<QLabel*>(QStringLiteral("artConnection"));
+        if (!status || status->text().startsWith(QStringLiteral("正在读取")))
+            return;
+        resultChecked = status->text().contains(QStringLiteral("驱动"));
+        if (!screenshotDir.isEmpty())
+            saved = dialog->grab().save(QDir(screenshotDir).filePath(QStringLiteral("art-device.png")));
+        dialog->reject();
+    });
+    poll->start(40);
+    QTimer::singleShot(4'000, &window, [&] {
+        if (auto* dialog = window.findChild<ArtDialog*>())
+            dialog->reject();
+    });
+    button(window, "artSetup")->click();
+    poll->stop();
+    QVERIFY(resultChecked);
+    QVERIFY(saved);
 }
 
 QTEST_MAIN(UiTests)

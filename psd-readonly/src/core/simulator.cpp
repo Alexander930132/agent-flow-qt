@@ -41,7 +41,7 @@ Calibration simulatedCalibration()
 
 QString Simulator::name() const { return QStringLiteral("simulator"); }
 
-void Simulator::start(Mode mode)
+bool Simulator::start(Mode mode, QString*)
 {
     mode_ = mode;
     active_ = true;
@@ -50,6 +50,7 @@ void Simulator::start(Mode mode)
     nextScanNs_ = 0;
     nextEdgeNs_ = shotPeriod;
     pending_.reset();
+    return true;
 }
 
 void Simulator::stop()

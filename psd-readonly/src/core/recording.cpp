@@ -14,6 +14,7 @@ namespace {
 constexpr qsizetype maxLineBytes = 2 * 1024 * 1024;
 const auto formatName = QStringLiteral("psd-read-only");
 const auto algorithm = QStringLiteral("ratio-affine-v1");
+const auto rawAlgorithm = QStringLiteral("art-raw-v1");
 constexpr int schema = 1;
 
 bool fail(QString* error, const QString& message)
@@ -65,6 +66,35 @@ bool readDouble(const QJsonValue& value, double& number)
 }
 
 auto asNumber = [](auto v) { return QJsonValue(v); };
+
+QJsonObject artInputJson(const ArtInput& input)
+{
+    return {{"device", input.device}, {"model", input.model},
+            {"channels", arrayJson(input.channels, asNumber)}, {"scans_per_second", input.scansPerSecond},
+            {"virtual_device", input.virtualDevice ? QJsonValue(*input.virtualDevice) : QJsonValue(QJsonValue::Null)},
+            {"connection", "differential"}, {"range_v", 10}, {"clock", "internal-scan-index"},
+            {"utc_origin", "host-estimated"}};
+}
+
+bool readArtInput(const QJsonObject& input, ArtInput& parsed)
+{
+    parsed.device = input.value("device").toString();
+    parsed.model = input.value("model").toString();
+    const auto simulated = input.value("virtual_device");
+    if (!simulated.isBool() && !simulated.isNull())
+        return false;
+    if (simulated.isBool())
+        parsed.virtualDevice = simulated.toBool();
+    return input.value("connection").toString() == QStringLiteral("differential") &&
+           input.value("range_v").toInt() == 10 &&
+           input.value("clock").toString() == QStringLiteral("internal-scan-index") &&
+           input.value("utc_origin").toString() == QStringLiteral("host-estimated") &&
+           readDouble(input.value("scans_per_second"), parsed.scansPerSecond) &&
+           readArray(input.value("channels"), parsed.channels, [](auto value, int& channel) {
+               channel = value.toInt(-1);
+               return channel >= 0;
+           });
+}
 
 QJsonObject calibrationJson(const Calibration& c)
 {
@@ -199,10 +229,15 @@ bool LogWriter::open(const QString& path, const Session& session, QString* error
     if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return fail(error, QStringLiteral("无法创建录制（不会覆盖已有文件）：%1").arg(file_.errorString()));
     count_ = 0;
-    return write({{"kind", "header"}, {"format", formatName}, {"schema", schema},
-                  {"algorithm", algorithm}, {"mode", modeKey(session.mode)}, {"source", session.source},
-                  {"origin_utc_ms", QString::number(session.originUtcMs)},
-                  {"calibration", calibrationJson(session.calibration)}}, error);
+    QJsonObject header{{"kind", "header"}, {"format", formatName}, {"schema", schema},
+                       {"algorithm", session.artInput ? rawAlgorithm : algorithm},
+                       {"mode", modeKey(session.mode)}, {"source", session.source},
+                       {"origin_utc_ms", QString::number(session.originUtcMs)}};
+    if (session.artInput)
+        header.insert("art_input", artInputJson(*session.artInput));
+    else
+        header.insert("calibration", calibrationJson(session.calibration));
+    return write(header, error);
 }
 
 bool LogWriter::append(const Event& event, QString* error)
@@ -213,11 +248,14 @@ bool LogWriter::append(const Event& event, QString* error)
     return true;
 }
 
-bool LogWriter::finish(QString* error)
+bool LogWriter::finish(QString* error, const QString& interruption)
 {
     if (!isOpen())
         return true;
-    if (!write({{"kind", "end"}, {"records", QString::number(count_)}}, error))
+    QJsonObject footer{{"kind", "end"}, {"records", QString::number(count_)}};
+    if (!interruption.isEmpty())
+        footer.insert("interrupted", interruption.left(2'048));
+    if (!write(footer, error))
         return false;
     const bool flushed = file_.flush();
     const auto reason = file_.errorString();
@@ -252,11 +290,18 @@ bool LogReader::open(const QString& path, Session& session, QString* error)
     const auto mode = modeFromKey(obj->value("mode").toString());
     Session parsed{};
     parsed.source = obj->value("source").toString();
+    const auto method = obj->value("algorithm").toString();
+    bool configRead = false;
+    if (method == rawAlgorithm) {
+        parsed.artInput.emplace();
+        configRead = !obj->contains("calibration") && readArtInput(obj->value("art_input").toObject(), *parsed.artInput);
+        parsed.calibration = uncalibratedArtInput();
+    } else if (method == algorithm) {
+        configRead = !obj->contains("art_input") && readCalibration(obj->value("calibration").toObject(), parsed.calibration);
+    }
     if (obj->value("kind").toString() != QStringLiteral("header") ||
         obj->value("format").toString() != formatName || obj->value("schema").toInt() != schema ||
-        obj->value("algorithm").toString() != algorithm || !mode ||
-        !readNumber(obj->value("origin_utc_ms"), parsed.originUtcMs) ||
-        !readCalibration(obj->value("calibration").toObject(), parsed.calibration)) {
+        !mode || !readNumber(obj->value("origin_utc_ms"), parsed.originUtcMs) || !configRead) {
         close();
         return fail(error, QStringLiteral("记录格式或标定配置不受支持。"));
     }
@@ -280,8 +325,12 @@ LogReader::Read LogReader::next(Event& event, QString* error)
         Id expected = 0;
         const bool clean = readNumber(obj->value("records"), expected) && expected == count_ && file_.atEnd();
         close();
-        if (clean)
+        if (clean && !obj->contains("interrupted"))
             return Read::End;
+        if (clean && obj->value("interrupted").isString()) {
+            fail(error, QStringLiteral("记录的采集提前中断：%1").arg(obj->value("interrupted").toString()));
+            return Read::Error;
+        }
         fail(error, QStringLiteral("记录尾计数不符，或文件有多余数据。"));
         return Read::Error;
     }

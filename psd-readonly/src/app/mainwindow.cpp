@@ -1,4 +1,6 @@
 #include "app/mainwindow.hpp"
+#include "app/artdialog.hpp"
+#include "app/plotstyle.hpp"
 #include "app/spotplot.hpp"
 #include "app/trendplot.hpp"
 
@@ -11,6 +13,7 @@
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
 #include <QPainter>
 #include <QPalette>
 #include <QPushButton>
@@ -68,6 +71,7 @@ QString qualityLabel(Quality quality)
     case Quality::WindowIncomplete: return QStringLiteral("触发窗口不完整");
     case Quality::WindowUnverified: return QStringLiteral("稳定窗未确认");
     case Quality::NoCoherentScan: return QStringLiteral("稳定窗内无完整四路扫描");
+    case Quality::RawOnly: return QStringLiteral("有 AI 数据 · 未标定");
     }
     return {};
 }
@@ -99,7 +103,7 @@ QFrame* card()
 }
 
 QFrame* measurementTile(const QString& caption, const QString& unit, const char* name, QLabel*& value,
-                        const char* kind, bool compact = false)
+                        const char* kind, bool compact = false, QLabel** captionControl = nullptr)
 {
     auto* tile = new QFrame;
     tile->setProperty("role", compact ? QStringLiteral("channel") : QStringLiteral("tile"));
@@ -107,6 +111,8 @@ QFrame* measurementTile(const QString& caption, const QString& unit, const char*
     layout->setContentsMargins(compact ? 8 : 13, compact ? 2 : 8, compact ? 8 : 13, compact ? 2 : 8);
     layout->setSpacing(2);
     auto* title = label(unit.isEmpty() ? caption : caption + QStringLiteral("  /  ") + unit, "caption");
+    if (captionControl)
+        *captionControl = title;
     layout->addWidget(title);
     value = label(dash, kind);
     value->setObjectName(QString::fromLatin1(name));
@@ -141,14 +147,21 @@ QFrame* rule()
     return line;
 }
 
-QHBoxLayout* chartTitle(const QString& number, const QString& title, const QString& detail)
+QHBoxLayout* chartTitle(const QString& number, const QString& title, const QString& detail,
+                        QLabel** headingControl = nullptr, QLabel** detailControl = nullptr)
 {
     auto* row = new QHBoxLayout;
     row->setSpacing(8);
     row->addWidget(label(number, "index"));
-    row->addWidget(label(title, "section"));
+    auto* heading = label(title, "section");
+    row->addWidget(heading);
+    if (headingControl)
+        *headingControl = heading;
     row->addStretch();
-    row->addWidget(label(detail, "caption"));
+    auto* annotation = label(detail, "caption");
+    row->addWidget(annotation);
+    if (detailControl)
+        *detailControl = annotation;
     return row;
 }
 
@@ -172,12 +185,14 @@ QString qualityDetail(Quality quality)
     case Quality::WindowIncomplete: return QStringLiteral("本发触发的采集窗口数据不完整。");
     case Quality::WindowUnverified: return QStringLiteral("本发没有可验证的光学稳定窗。");
     case Quality::NoCoherentScan: return QStringLiteral("本发找不到四路均处在稳定窗内的扫描。");
+    case Quality::RawOnly: return QStringLiteral("本次只读四路原始电压，等待实机标定后再解算 XY。");
     }
     return {};
 }
 
 const char* uiStyle = R"(
 QWidget#workspace { background: #141a22; }
+QDialog#artDialog { background: #1c242f; color: #e8edf4; }
 QFrame#masthead { background: #1b232e; border-bottom: 1px solid #303b49; }
 QLabel { color: #e8edf4; }
 QLabel[role="mast"] { font-size: 22px; font-weight: 700; }
@@ -191,6 +206,7 @@ QLabel[role="source"] {
     border-radius: 5px; font-weight: 600; padding: 5px 10px;
 }
 QLabel[role="source"][tone="good"] { background: #1d342d; border-color: #365b4e; color: #a2e1c0; }
+QLabel[role="source"][tone="fault"] { background: #412d26; border-color: #794e3a; color: #ffbc92; }
 QLabel[role="source"][tone="replay"] { background: #2e2a46; border-color: #514977; color: #d2c5ff; }
 QFrame[role="card"] { background: #1c242f; border: 1px solid #303d4d; border-radius: 7px; }
 QFrame[role="tile"] { background: #1c242f; border: 1px solid #303d4d; border-radius: 7px; }
@@ -237,12 +253,15 @@ QPushButton:disabled, QPushButton[primary="true"]:disabled, QComboBox:disabled {
     background: #202935; border-color: #303c4c; color: #7d8a9d;
 }
 QComboBox { min-height: 22px; padding-right: 27px; }
-QComboBox::drop-down { border: 0; width: 23px; }
-QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QComboBox#mode::drop-down, QComboBox#scenario::drop-down { border: 0; width: 23px; }
+QComboBox#mode::down-arrow, QComboBox#scenario::down-arrow { image: none; width: 0; height: 0; }
 QComboBox QAbstractItemView {
     background: #24303e; color: #e8edf4; border: 1px solid #495b70;
     selection-background-color: #754b2d; selection-color: #fff2e4;
 }
+QDialog#artDialog QCheckBox { color: #e8edf4; }
+QDialog#artDialog QSpinBox { background: #25303e; color: #ecf1f8; padding: 4px; }
+QDialog#artDialog QSpinBox:disabled, QDialog#artDialog QCheckBox:disabled { color: #8a99ad; }
 )";
 
 }  // namespace
@@ -341,11 +360,14 @@ void MainWindow::buildUi()
     commands->addWidget(scenario_);
     commands->addStretch(1);
 
+    artSetup_ = button(QStringLiteral("ART 数采…"), "artSetup");
+    artSetup_->setToolTip(QStringLiteral("刷新阿尔泰设备并配置四路只读 AI"));
     capture_ = button(QStringLiteral("开始采集"), "capture", true);
     capture_->setMinimumWidth(104);
     edge_ = button(QStringLiteral("模拟一次外触发"), "edge");
     record_ = button(QStringLiteral("开始录制…"), "record");
     record_->setMinimumWidth(102);
+    commands->addWidget(artSetup_);
     commands->addWidget(capture_);
     commands->addWidget(edge_);
     commands->addWidget(record_);
@@ -393,15 +415,22 @@ void MainWindow::buildUi()
     auto* historyLayout = new QVBoxLayout(history);
     historyLayout->setContentsMargins(11, 10, 11, 8);
     historyLayout->setSpacing(7);
-    historyLayout->addLayout(chartTitle(QStringLiteral("02"), QStringLiteral("位置趋势"),
-                                       QStringLiteral("最近 12 秒 / mm")));
+    auto* trendHeader = chartTitle(QStringLiteral("02"), QStringLiteral("位置趋势"),
+                                   QStringLiteral("最近 12 秒 / mm"), &trendTitle_, &trendUnits_);
+    trendTitle_->setObjectName(QStringLiteral("trendTitle"));
+    auto* clearHistory = button(QStringLiteral("清图迹"), "clearHistory");
+    clearHistory->setMinimumHeight(25);
+    clearHistory->setToolTip(QStringLiteral("只清除画面中的历史点和曲线，不修改当前读数、标定或记录文件。"));
+    trendHeader->addWidget(clearHistory);
+    historyLayout->addLayout(trendHeader);
     trend_ = new TrendPlot;
     historyLayout->addWidget(trend_, 1);
     auto* historyFooter = new QHBoxLayout;
-    historyFooter->addWidget(legend(QStringLiteral(
+    trendLegend_ = legend(QStringLiteral(
         "<span style='color:#ffb46b'>● X</span> &nbsp;&nbsp; "
         "<span style='color:#b5a9ff'>● Y</span> &nbsp;&nbsp; "
-        "<span style='color:#ef9b74'>× 无效</span>")));
+        "<span style='color:#ef9b74'>× 无效</span>"));
+    historyFooter->addWidget(trendLegend_);
     historyFooter->addStretch();
     counts_ = label({}, "caption");
     counts_->setObjectName(QStringLiteral("counts"));
@@ -417,11 +446,12 @@ void MainWindow::buildUi()
     for (std::size_t i = 0; i < volts_.size(); ++i) {
         const auto id = QByteArray("ai") + QByteArray::number(i);
         inputs->addWidget(measurementTile(QStringLiteral("AI %1").arg(i), QStringLiteral("V"),
-                                          id.constData(), volts_[i], "channelValue", true), 1);
+                                          id.constData(), volts_[i], "channelValue", true, &voltageCaptions_[i]), 1);
     }
     inputs->addWidget(rule());
     inputs->addWidget(measurementTile(QStringLiteral("采样序号"), {}, "sequence", sequence_, "meta", true), 1);
-    inputs->addWidget(measurementTile(QStringLiteral("本地采样时间"), {}, "timestamp", timestamp_, "meta", true), 2);
+    inputs->addWidget(measurementTile(QStringLiteral("本地采样时间"), {}, "timestamp", timestamp_, "meta", true,
+                                     &timestampCaption_), 2);
     inputs->addWidget(measurementTile(QStringLiteral("触发编号"), {}, "triggerId", trigger_, "meta", true), 1);
     inputs->addWidget(measurementTile(QStringLiteral("标定版本"), {}, "calibration", calibration_, "meta", true), 2);
     body->addWidget(diagnostics);
@@ -462,6 +492,13 @@ void MainWindow::buildUi()
     qualityDetail_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     messages->addWidget(qualityDetail_, 2);
     body->addLayout(messages);
+
+    connect(clearHistory, &QPushButton::clicked, this, [this] {
+        spot_->clear();
+        trend_->clear();
+        refreshSample();
+        showNotice(QStringLiteral("已清除图迹；当前读数和记录文件保持不变。"), false);
+    });
 }
 
 void MainWindow::connectUi()
@@ -485,6 +522,7 @@ void MainWindow::connectUi()
     ageTimer->start();
 
     connect(mode_, &QComboBox::currentIndexChanged, this, [this] { refreshButtons(); });
+    connect(artSetup_, &QPushButton::clicked, this, &MainWindow::setupArt);
     connect(scenario_, &QComboBox::currentIndexChanged, this, [this] {
         const auto scenario = selectedScenario();
         request([scenario](SessionWorker& w) { w.setScenario(scenario); });
@@ -534,6 +572,24 @@ void MainWindow::connectUi()
             [this] { request([](SessionWorker& w) { w.closeReplay(); }); });
 }
 
+void MainWindow::setupArt()
+{
+    if (state_.activity != Activity::Idle)
+        return;
+    ArtDialog dialog(this);
+    connect(&dialog, &ArtDialog::refreshRequested, this, [this] {
+        request([](SessionWorker& w) { w.probeArt(); });
+    });
+    connect(worker_, &SessionWorker::artDiscovered, &dialog, &ArtDialog::setDiscovery);
+    dialog.refresh();
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    if (const auto input = dialog.selected()) {
+        mode_->setCurrentIndex(mode_->findData(static_cast<int>(Mode::Continuous)));
+        request([input](SessionWorker& w) { w.startArt(*input); });
+    }
+}
+
 void MainWindow::beginRecording(const QString& path)
 {
     request([path](SessionWorker& w) { w.startRecording(path); });
@@ -557,7 +613,8 @@ void MainWindow::setState(const ViewState& state)
     const bool wasRecording = !state_.recordingPath.isEmpty();
     state_ = state;
     if (state_.activity == Activity::Idle && wasLive && !wasRecording &&
-        notice_->text() == QStringLiteral("正在模拟采集。"))
+        (notice_->text() == QStringLiteral("正在模拟采集。") ||
+         notice_->text().startsWith(QStringLiteral("ART-DAQ AI 任务已启动"))))
         showNotice(QStringLiteral("采集已停止。"), false);
     refreshButtons();
     refreshSample();
@@ -569,11 +626,13 @@ void MainWindow::refreshButtons()
     const bool idle = activity == Activity::Idle;
     const bool live = activity == Activity::Live;
     const bool replay = !idle && !live;
+    const auto& art = state_.artInput;
     const bool playing = activity == Activity::ReplayPlaying;
     const bool paused = activity == Activity::ReplayPaused;
     const auto mode = live ? state_.mode : selectedMode();
     mode_->setEnabled(idle);
-    scenario_->setEnabled(!replay);
+    scenario_->setEnabled(!replay && !art);
+    artSetup_->setEnabled(idle);
     auto* model = qobject_cast<QStandardItemModel*>(scenario_->model());
     if (model)
         model->item(3)->setEnabled(mode != Mode::Continuous);
@@ -583,7 +642,7 @@ void MainWindow::refreshButtons()
     capture_->setText(live ? QStringLiteral("停止采集") : QStringLiteral("开始采集"));
     capture_->setEnabled(!replay);
     styleTone(capture_, live ? "stop" : "neutral");
-    edge_->setEnabled(live && mode == Mode::External);
+    edge_->setEnabled(live && !art && mode == Mode::External);
     record_->setEnabled(live);
     record_->setText(state_.recordingPath.isEmpty() ? QStringLiteral("开始录制…") : QStringLiteral("停止录制"));
     styleTone(record_, state_.recordingPath.isEmpty() ? "neutral" : "recording");
@@ -597,7 +656,12 @@ void MainWindow::refreshButtons()
     if (idle) {
         sourceBadge_->setText(QStringLiteral("待机"));
     } else if (live) {
-        sourceBadge_->setText(QStringLiteral("模拟采集  ·  %1").arg(modeLabel(state_.mode)));
+        if (art)
+            sourceBadge_->setText(QStringLiteral("%1  ·  %2").arg(
+                art->virtualDevice.value_or(false) ? QStringLiteral("ART 虚拟") : QStringLiteral("ART 连续 AI"),
+                art->model));
+        else
+            sourceBadge_->setText(QStringLiteral("模拟采集  ·  %1").arg(modeLabel(state_.mode)));
     } else {
         const auto status = playing ? QStringLiteral("播放中") : paused ? QStringLiteral("已暂停") :
                                       QStringLiteral("已结束");
@@ -609,6 +673,24 @@ void MainWindow::refreshButtons()
                        path.isEmpty() ? QStringLiteral("未打开记录") :
                                         QStringLiteral("● 录制中：%1").arg(fileLabel(path, 36)));
     fileHint_->setToolTip(path);
+
+    trend_->setRawMode(art.has_value());
+    trendTitle_->setText(art ? QStringLiteral("四路电压趋势") : QStringLiteral("位置趋势"));
+    trendUnits_->setText(art ? QStringLiteral("最近 12 秒 / V") : QStringLiteral("最近 12 秒 / mm"));
+    timestampCaption_->setText(art ? QStringLiteral("估计本地时间") : QStringLiteral("本地采样时间"));
+    QString rawLegend;
+    for (std::size_t i = 0; i < volts_.size(); ++i) {
+        const auto channel = art ? art->channels[i] : int(i);
+        const auto caption = QStringLiteral("AI %1").arg(channel);
+        voltageCaptions_[i]->setText(caption + QStringLiteral("  /  V"));
+        volts_[i]->setAccessibleName(caption + QStringLiteral(" V"));
+        if (art)
+            rawLegend += QStringLiteral("<span style='color:%1'>● %2</span> &nbsp;&nbsp;")
+                             .arg(plot::channelColors[i].name(), caption);
+    }
+    trendLegend_->setText((art ? rawLegend : QStringLiteral(
+        "<span style='color:#ffb46b'>● X</span> &nbsp;&nbsp; <span style='color:#b5a9ff'>● Y</span> &nbsp;&nbsp; ")) +
+        QStringLiteral("<span style='color:#ef9b74'>× 异常</span>"));
 }
 
 bool MainWindow::expiredNow() const
@@ -636,6 +718,7 @@ void MainWindow::refreshSample()
     const bool live = activity == Activity::Live;
     const bool replay = activity != Activity::Idle && !live;
     const bool triggered = state_.mode != Mode::Continuous;
+    const auto& art = state_.artInput;
     expired_ = expiredNow();
     const auto* sample = latest_ && !(expired_ && !triggered) ? &*latest_ : nullptr;
     const auto* scan = sample && sample->scan ? &*sample->scan : nullptr;
@@ -654,8 +737,9 @@ void MainWindow::refreshSample()
             tone = sample->xyMm ? "neutral" : "fault";
             sampleText = QStringLiteral("上一发的原始记录");
         } else {
-            tone = sample->xyMm ? "good" : "fault";
+            tone = sample->xyMm ? "good" : sample->quality == Quality::RawOnly ? "neutral" : "fault";
             sampleText = replay ? QStringLiteral("历史记录帧") :
+                         art ? QStringLiteral("ART 原始扫描") :
                          triggered ? QStringLiteral("本发快照") : QStringLiteral("实时扫描");
         }
     }
@@ -670,9 +754,19 @@ void MainWindow::refreshSample()
     x_->setText(xy ? QString::number((*xy)[0], 'f', 3) : dash);
     y_->setText(xy ? QString::number((*xy)[1], 'f', 3) : dash);
     spot_->setCurrent(xy);
-    const bool invalid = sample && !sample->xyMm;
-    const auto detail = invalid ? qualityDetail(sample->quality) :
+    const bool invalid = sample && !sample->xyMm && sample->quality != Quality::RawOnly;
+    if (live && art) {
+        const auto kind = art->virtualDevice ?
+            (*art->virtualDevice ? QStringLiteral("ART 虚拟") : QStringLiteral("ART 连续 AI")) :
+            QStringLiteral("ART 设备类型未确认");
+        const auto receiving = scan ? (invalid ? QStringLiteral("样本异常") : QStringLiteral("接收中")) :
+                                     (expired_ ? QStringLiteral("无新数据") : QStringLiteral("等待数据"));
+        sourceBadge_->setText(QStringLiteral("%1  ·  %2  ·  %3").arg(kind, art->model, receiving));
+        styleTone(sourceBadge_, scan ? (invalid ? "fault" : "good") : "neutral");
+    }
+    const auto detail = sample && !sample->xyMm ? qualityDetail(sample->quality) :
         expired_ ? (triggered ? QStringLiteral("上一发已过期，等待下一发触发。") :
+                   art ? QStringLiteral("未收到新扫描，当前原始电压已清除。") :
                                QStringLiteral("连续数据超时，已清除当前坐标。")) : QString{};
     qualityDetail_->setText(detail);
     qualityDetail_->setToolTip(detail);
@@ -686,14 +780,23 @@ void MainWindow::refreshSample()
         const Ns sampleNs = scan ? scan->firstNs : sample->edgeNs.value_or(sample->availableNs);
         const auto time = QDateTime::fromMSecsSinceEpoch(state_.originUtcMs + sampleNs / ms);
         timestamp_->setText(time.toString(QStringLiteral("HH:mm:ss.zzz")));
-        timestamp_->setToolTip(QStringLiteral("%1\n%2 ns（会话内%3时间）")
-                                  .arg(time.toString(Qt::ISODateWithMs)).arg(sampleNs)
-                                  .arg(scan ? QStringLiteral("首路采样") : QStringLiteral("触发")));
+        timestamp_->setToolTip(art ? QStringLiteral("%1（主机估计）\n%2 ns（扫描序号与驱动采样率换算）")
+                                        .arg(time.toString(Qt::ISODateWithMs)).arg(sampleNs) :
+            QStringLiteral("%1\n%2 ns（会话内%3时间）")
+                .arg(time.toString(Qt::ISODateWithMs)).arg(sampleNs)
+                .arg(scan ? QStringLiteral("首路采样") : QStringLiteral("触发")));
     } else {
         timestamp_->setText(dash);
         timestamp_->setToolTip({});
     }
-    counts_->setText(QStringLiteral("有效 %1   /   无效 %2").arg(validCount_).arg(invalidCount_));
+    if (art) {
+        const auto locale = QLocale();
+        counts_->setText(QStringLiteral("%1 S/s/路 · 总 %2 S/s · 抽样显示")
+                             .arg(locale.toString(art->scansPerSecond, 'f', 0),
+                                  locale.toString(art->scansPerSecond * 4, 'f', 0)));
+    } else {
+        counts_->setText(QStringLiteral("有效 %1   /   无效 %2").arg(validCount_).arg(invalidCount_));
+    }
 }
 
 void MainWindow::showNotice(const QString& message, bool error)

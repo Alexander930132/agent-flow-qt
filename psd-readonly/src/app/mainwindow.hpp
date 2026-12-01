@@ -37,6 +37,7 @@ private:
     void refreshSample();
     void showObservation(const Observation& observation, Ns liveAge);
     void showNotice(const QString& message, bool error);
+    void setupArt();
     Mode selectedMode() const;
     Scenario selectedScenario() const;
     bool expiredNow() const;
@@ -56,6 +57,7 @@ private:
     QPushButton* capture_{};
     QPushButton* edge_{};
     QPushButton* record_{};
+    QPushButton* artSetup_{};
     QPushButton* open_{};
     QPushButton* play_{};
     QPushButton* step_{};
@@ -69,6 +71,11 @@ private:
     QLabel* qualityDetail_{};
     QLabel* counts_{};
     std::array<QLabel*, 4> volts_{};
+    std::array<QLabel*, 4> voltageCaptions_{};
+    QLabel* timestampCaption_{};
+    QLabel* trendTitle_{};
+    QLabel* trendUnits_{};
+    QLabel* trendLegend_{};
     QLabel* sum_{};
     QLabel* x_{};
     QLabel* y_{};
