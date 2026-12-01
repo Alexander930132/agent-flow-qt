@@ -1,0 +1,8 @@
+/build/
+/dist/
+/out/
+/.vs/
+/CMakeUserPresets.json
+*.user
+*.psdlog
+!/examples/*.psdlog
