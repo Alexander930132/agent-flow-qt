@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PsdReadOnly VERSION 0.1.0 LANGUAGES CXX)
+project(PsdReadOnly VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,9 +29,12 @@ add_library(psd_widgets STATIC
     src/app/sessionworker.cpp
     src/app/sessionworker.hpp
     src/app/mainwindow.cpp
+    src/app/spotplot.cpp
+    src/app/spotplot.hpp
     src/app/trendplot.cpp
 )
 target_link_libraries(psd_widgets PUBLIC psd_core Qt6::Widgets)
+target_compile_definitions(psd_widgets PUBLIC PSD_APP_VERSION="${PROJECT_VERSION}")
 psd_warnings(psd_widgets)
 
 qt_add_executable(PsdReadOnly WIN32 src/app/main.cpp)

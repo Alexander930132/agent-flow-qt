@@ -1,4 +1,5 @@
 #include "app/mainwindow.hpp"
+#include "app/spotplot.hpp"
 #include "app/trendplot.hpp"
 
 #include <QComboBox>
@@ -7,9 +8,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
-#include <QGridLayout>
+#include <QFontDatabase>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
+#include <QPalette>
 #include <QPushButton>
+#include <QScreen>
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStyle>
@@ -21,6 +26,25 @@ namespace psd {
 namespace {
 
 const auto dash = QStringLiteral("—");
+
+class InstrumentCombo final : public QComboBox {
+public:
+    using QComboBox::QComboBox;
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QComboBox::paintEvent(event);
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(isEnabled() ? QColor("#aab8cb") : QColor("#647286"),
+                            1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF center(width() - 13.0, height() / 2.0);
+        const QPointF arrow[]{center + QPointF(-3.6, -1.8), center + QPointF(0, 1.8),
+                              center + QPointF(3.6, -1.8)};
+        painter.drawPolyline(arrow, 3);
+    }
+};
 
 QString modeLabel(Mode mode)
 {
@@ -75,18 +99,19 @@ QFrame* card()
 }
 
 QFrame* measurementTile(const QString& caption, const QString& unit, const char* name, QLabel*& value,
-                        const char* kind = "number")
+                        const char* kind, bool compact = false)
 {
     auto* tile = new QFrame;
-    tile->setProperty("role", QStringLiteral("tile"));
+    tile->setProperty("role", compact ? QStringLiteral("channel") : QStringLiteral("tile"));
     auto* layout = new QVBoxLayout(tile);
-    layout->setContentsMargins(10, 6, 10, 6);
+    layout->setContentsMargins(compact ? 8 : 13, compact ? 2 : 8, compact ? 8 : 13, compact ? 2 : 8);
     layout->setSpacing(2);
     auto* title = label(unit.isEmpty() ? caption : caption + QStringLiteral("  /  ") + unit, "caption");
     layout->addWidget(title);
     value = label(dash, kind);
     value->setObjectName(QString::fromLatin1(name));
-    value->setAccessibleName(caption);
+    value->setAccessibleName(unit.isEmpty() ? caption : caption + QStringLiteral(" ") + unit);
+    value->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     layout->addWidget(value);
     return tile;
 }
@@ -99,6 +124,7 @@ void styleTone(QWidget* widget, const char* tone)
     widget->setProperty("tone", value);
     widget->style()->unpolish(widget);
     widget->style()->polish(widget);
+    widget->update();
 }
 
 QString fileLabel(const QString& path, int limit = 24)
@@ -107,52 +133,116 @@ QString fileLabel(const QString& path, int limit = 24)
     return name.size() > limit ? name.left(limit - 1) + QStringLiteral("…") : name;
 }
 
+QFrame* rule()
+{
+    auto* line = new QFrame;
+    line->setProperty("role", QStringLiteral("rule"));
+    line->setFixedWidth(1);
+    return line;
+}
+
+QHBoxLayout* chartTitle(const QString& number, const QString& title, const QString& detail)
+{
+    auto* row = new QHBoxLayout;
+    row->setSpacing(8);
+    row->addWidget(label(number, "index"));
+    row->addWidget(label(title, "section"));
+    row->addStretch();
+    row->addWidget(label(detail, "caption"));
+    return row;
+}
+
+QLabel* legend(const QString& html)
+{
+    auto* item = new QLabel(html);
+    item->setTextFormat(Qt::RichText);
+    item->setProperty("role", QStringLiteral("legend"));
+    return item;
+}
+
+QString qualityDetail(Quality quality)
+{
+    switch (quality) {
+    case Quality::Valid: return {};
+    case Quality::NoLight: return QStringLiteral("校正后的信号总和低于有效光阈值。");
+    case Quality::Saturated: return QStringLiteral("至少一路原始电压触及量程判定边界。");
+    case Quality::BadSample: return QStringLiteral("本组样本含缺失或无法计算的读数。");
+    case Quality::OutsideCalibration: return QStringLiteral("位置不在当前标定范围内。");
+    case Quality::ScanTiming: return QStringLiteral("四路转换的采集时间未知或时差超限。");
+    case Quality::WindowIncomplete: return QStringLiteral("本发触发的采集窗口数据不完整。");
+    case Quality::WindowUnverified: return QStringLiteral("本发没有可验证的光学稳定窗。");
+    case Quality::NoCoherentScan: return QStringLiteral("本发找不到四路均处在稳定窗内的扫描。");
+    }
+    return {};
+}
+
 const char* uiStyle = R"(
-QWidget#workspace { background: #edf2f8; color: #192b42; }
-QFrame#masthead {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #102844, stop:1 #194573);
+QWidget#workspace { background: #141a22; }
+QFrame#masthead { background: #1b232e; border-bottom: 1px solid #303b49; }
+QLabel { color: #e8edf4; }
+QLabel[role="mast"] { font-size: 22px; font-weight: 700; }
+QLabel[role="submast"] { color: #a4b1c2; font-size: 12px; }
+QLabel[role="brandMark"] {
+    color: #ffd0a0; background: #352a23; border: 1px solid #745237;
+    border-radius: 7px; font-size: 14px; font-weight: 700;
 }
-QLabel[role="mast"] { color: #f6faff; font-size: 24px; font-weight: 700; }
-QLabel[role="submast"] { color: #c4d8ee; font-size: 12px; }
 QLabel[role="source"] {
-    color: #f0f8ff; background: #285680; border: 1px solid #5380a8;
-    border-radius: 7px; font-weight: 600; padding: 6px 11px;
+    color: #b6c3d4; background: #252f3c; border: 1px solid #3b4a5d;
+    border-radius: 5px; font-weight: 600; padding: 5px 10px;
 }
-QFrame[role="card"] { background: white; border: 1px solid #d9e4f0; border-radius: 9px; }
-QFrame[role="tile"] { background: #f5f8fc; border: 1px solid #e1e9f2; border-radius: 6px; }
-QLabel { color: #192b42; }
-QLabel[role="section"] { font-size: 17px; font-weight: 700; }
-QLabel[role="caption"] { color: #4d6078; font-size: 12px; }
-QLabel[role="number"] { font-size: 19px; font-weight: 600; }
+QLabel[role="source"][tone="good"] { background: #1d342d; border-color: #365b4e; color: #a2e1c0; }
+QLabel[role="source"][tone="replay"] { background: #2e2a46; border-color: #514977; color: #d2c5ff; }
+QFrame[role="card"] { background: #1c242f; border: 1px solid #303d4d; border-radius: 7px; }
+QFrame[role="tile"] { background: #1c242f; border: 1px solid #303d4d; border-radius: 7px; }
+QFrame[role="rule"] { background: #384554; }
+QLabel[role="section"] { font-size: 16px; font-weight: 700; }
+QLabel[role="caption"], QLabel[role="legend"] { color: #aab8cb; font-size: 12px; }
+QLabel[role="index"] {
+    color: #ffc28a; background: #362b24; border: 1px solid #5e4736;
+    border-radius: 4px; padding: 2px 5px; font-weight: 700; font-size: 11px;
+}
+QLabel[role="number"] { font-size: 25px; font-weight: 600; }
+QLabel[role="channelValue"] { font-size: 16px; font-weight: 600; }
 QLabel[role="meta"] { font-size: 13px; font-weight: 600; }
-QLabel[role="axisX"], QLabel[role="axisY"] { font-size: 26px; font-weight: 700; }
-QLabel[role="axisX"] { color: #1c63b5; }
-QLabel[role="axisY"] { color: #08796d; }
+QLabel[role="axisX"], QLabel[role="axisY"] { font-size: 28px; font-weight: 700; }
+QLabel[role="axisX"] { color: #ffb46b; }
+QLabel[role="axisY"] { color: #b5a9ff; }
 QLabel[role="status"] {
-    padding: 4px 9px; border-radius: 5px; font-size: 12px; font-weight: 600;
-    background: #eaf1f8; color: #3c536b;
+    padding: 3px 8px; border-radius: 4px; font-size: 13px; font-weight: 700;
+    background: #2a3443; color: #c9d4e4;
 }
-QLabel[role="status"][tone="good"] { background: #ddf3e9; color: #175b48; }
-QLabel[role="status"][tone="fault"] { background: #fff0dc; color: #813f13; }
-QLabel[role="notice"] { color: #445a72; font-size: 12px; }
-QLabel[role="notice"][tone="fault"] { color: #a23f21; font-weight: 600; }
+QLabel[role="status"][tone="good"] { background: #21372e; color: #a1e3bb; }
+QLabel[role="status"][tone="fault"] { background: #412d26; color: #ffbc92; }
+QLabel[role="notice"] { color: #b9c5d5; font-size: 12px; }
+QLabel[role="notice"][tone="fault"] { color: #ffba91; font-weight: 600; }
+QToolTip { background: #26313e; color: #e8edf4; border: 1px solid #53677d; }
 QPushButton, QComboBox {
-    background: white; color: #233d59; border: 1px solid #b5c8dc;
-    border-radius: 6px; padding: 4px 8px;
+    background: #25303e; color: #ecf1f8; border: 1px solid #3d4c5f;
+    border-radius: 5px; padding: 4px 10px;
 }
-QPushButton:hover, QComboBox:hover { background: #eef5fd; border-color: #6f9ac5; }
-QPushButton:focus, QComboBox:focus { border: 1px solid #225fa0; }
-QPushButton:pressed { background: #dbeafd; }
+QPushButton:hover, QComboBox:hover { background: #303d4d; border-color: #63758c; }
+QPushButton:focus, QComboBox:focus { border: 1px solid #ffc281; }
+QPushButton:pressed { background: #17202a; }
 QPushButton[primary="true"] {
-    background: #1b5797; border-color: #1b5797; color: white; font-weight: 600;
+    background: #ffac61; border-color: #ffac61; color: #21160e; font-weight: 700;
 }
-QPushButton[primary="true"]:hover { background: #12497f; }
-QPushButton[primary="true"]:pressed { background: #103d6a; }
-QPushButton[primary="true"]:focus { border-color: #5daaf5; }
+QPushButton[primary="true"]:hover { background: #ffc184; }
+QPushButton[primary="true"]:pressed { background: #e89952; }
+QPushButton[primary="true"]:focus { border-color: #fff0d6; }
+QPushButton[primary="true"][tone="stop"] { background: #433024; border-color: #a67045; color: #ffd0a0; }
+QPushButton[primary="true"][tone="stop"]:hover { background: #563a2a; border-color: #df9e63; }
+QPushButton[primary="true"][tone="stop"]:focus { border-color: #ffe1c1; }
+QPushButton[tone="recording"] { background: #412c29; color: #ffba91; border-color: #8a5242; }
 QPushButton:disabled, QPushButton[primary="true"]:disabled, QComboBox:disabled {
-    background: #f1f5f9; border-color: #e2e9f1; color: #7a8b9e;
+    background: #202935; border-color: #303c4c; color: #7d8a9d;
 }
-QComboBox { min-height: 22px; padding-right: 17px; }
+QComboBox { min-height: 22px; padding-right: 27px; }
+QComboBox::drop-down { border: 0; width: 23px; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QComboBox QAbstractItemView {
+    background: #24303e; color: #e8edf4; border: 1px solid #495b70;
+    selection-background-color: #754b2d; selection-color: #fff2e4;
+}
 )";
 
 }  // namespace
@@ -176,9 +266,22 @@ MainWindow::~MainWindow()
 
 void MainWindow::buildUi()
 {
-    setWindowTitle(QStringLiteral("PSD 单镜采集台"));
-    setMinimumSize(950, 690);
-    resize(1170, 765);
+    const auto version = QStringLiteral(PSD_APP_VERSION);
+    setWindowTitle(QStringLiteral("PSD 单镜采集台 · v%1").arg(version));
+    setMinimumSize(995, 650);
+    const QSize preferred(1240, 750);
+    const auto* display = screen();
+    const auto available = display ? display->availableGeometry().size() - QSize(22, 42) : preferred;
+    resize(preferred.boundedTo(available.expandedTo(minimumSize())));
+    auto colors = palette();
+    colors.setColor(QPalette::WindowText, QColor("#e8edf4"));
+    colors.setColor(QPalette::ButtonText, QColor("#e8edf4"));
+    colors.setColor(QPalette::Text, QColor("#e8edf4"));
+    colors.setColor(QPalette::Base, QColor("#25303e"));
+    colors.setColor(QPalette::Highlight, QColor("#754b2d"));
+    colors.setColor(QPalette::HighlightedText, QColor("#fff2e4"));
+    setPalette(colors);
+
     auto* root = new QWidget;
     root->setObjectName(QStringLiteral("workspace"));
     setCentralWidget(root);
@@ -190,155 +293,175 @@ void MainWindow::buildUi()
     auto* masthead = new QFrame;
     masthead->setObjectName(QStringLiteral("masthead"));
     auto* mast = new QHBoxLayout(masthead);
-    mast->setContentsMargins(22, 14, 22, 14);
+    mast->setContentsMargins(21, 10, 21, 10);
+    mast->setSpacing(11);
+    auto* mark = label(QStringLiteral("PSD"), "brandMark");
+    mark->setAlignment(Qt::AlignCenter);
+    mark->setFixedSize(43, 40);
+    mast->addWidget(mark);
     auto* titles = new QVBoxLayout;
-    titles->setSpacing(2);
+    titles->setSpacing(0);
     titles->addWidget(label(QStringLiteral("PSD 单镜采集台"), "mast"));
-    titles->addWidget(label(QStringLiteral("单镜 / 单 PSD   ·   只读采集与回放"), "submast"));
+    titles->addWidget(label(QStringLiteral("单镜 · 单 PSD · 只读采集与回放"), "submast"));
     mast->addLayout(titles, 1);
+    mast->addWidget(label(QStringLiteral("v%1").arg(version), "caption"), 0, Qt::AlignVCenter);
     sourceBadge_ = label(QStringLiteral("待机"), "source");
     sourceBadge_->setObjectName(QStringLiteral("sourceBadge"));
     mast->addWidget(sourceBadge_, 0, Qt::AlignVCenter);
     shell->addWidget(masthead);
 
-    auto* body = new QHBoxLayout;
-    body->setContentsMargins(18, 16, 18, 10);
-    body->setSpacing(14);
+    auto* body = new QVBoxLayout;
+    body->setContentsMargins(19, 13, 19, 8);
+    body->setSpacing(10);
     shell->addLayout(body, 1);
 
-    auto* sidebar = new QWidget;
-    sidebar->setFixedWidth(242);
-    auto* stack = new QVBoxLayout(sidebar);
-    stack->setContentsMargins(0, 0, 0, 0);
-    stack->setSpacing(12);
-    body->addWidget(sidebar);
-
-    auto* acquisition = card();
-    auto* controls = new QVBoxLayout(acquisition);
-    controls->setContentsMargins(13, 12, 13, 12);
-    controls->setSpacing(7);
-    controls->addWidget(label(QStringLiteral("模拟采集"), "section"));
-    controls->addWidget(label(QStringLiteral("出光与触发模式"), "caption"));
-    mode_ = new QComboBox;
+    auto* operations = card();
+    auto* commands = new QHBoxLayout(operations);
+    commands->setContentsMargins(12, 8, 12, 8);
+    commands->setSpacing(8);
+    mode_ = new InstrumentCombo;
     mode_->setObjectName(QStringLiteral("mode"));
-    mode_->setAccessibleName(QStringLiteral("出光与触发模式"));
+    mode_->setAccessibleName(QStringLiteral("采集模式"));
+    mode_->setMinimumWidth(144);
     for (const auto mode : {Mode::Continuous, Mode::Periodic, Mode::External})
         mode_->addItem(modeLabel(mode), static_cast<int>(mode));
-    controls->addWidget(mode_);
-    controls->addWidget(label(QStringLiteral("模拟工况"), "caption"));
-    scenario_ = new QComboBox;
+    commands->addWidget(label(QStringLiteral("采集模式"), "caption"));
+    commands->addWidget(mode_);
+    commands->addSpacing(5);
+
+    scenario_ = new InstrumentCombo;
     scenario_->setObjectName(QStringLiteral("scenario"));
     scenario_->setAccessibleName(QStringLiteral("模拟工况"));
+    scenario_->setMinimumWidth(141);
     scenario_->addItem(QStringLiteral("正常光斑"), static_cast<int>(Scenario::Nominal));
     scenario_->addItem(QStringLiteral("失光"), static_cast<int>(Scenario::Dark));
     scenario_->addItem(QStringLiteral("通道削顶"), static_cast<int>(Scenario::Clipped));
     scenario_->addItem(QStringLiteral("短脉冲 / 跨窗"), static_cast<int>(Scenario::ShortPulse));
-    controls->addWidget(scenario_);
+    commands->addWidget(label(QStringLiteral("模拟工况"), "caption"));
+    commands->addWidget(scenario_);
+    commands->addStretch(1);
+
     capture_ = button(QStringLiteral("开始采集"), "capture", true);
+    capture_->setMinimumWidth(104);
     edge_ = button(QStringLiteral("模拟一次外触发"), "edge");
-    controls->addWidget(capture_);
-    controls->addWidget(edge_);
-    stack->addWidget(acquisition);
-
-    auto* sessions = card();
-    auto* sessionLayout = new QVBoxLayout(sessions);
-    sessionLayout->setContentsMargins(13, 12, 13, 12);
-    sessionLayout->setSpacing(7);
-    sessionLayout->addWidget(label(QStringLiteral("录制与回放"), "section"));
     record_ = button(QStringLiteral("开始录制…"), "record");
-    open_ = button(QStringLiteral("打开记录…"), "openReplay");
-    sessionLayout->addWidget(record_);
-    sessionLayout->addWidget(open_);
-    auto* replayRow = new QHBoxLayout;
-    replayRow->setSpacing(6);
-    play_ = button(QStringLiteral("播放"), "play");
-    step_ = button(QStringLiteral("单步"), "step");
-    restart_ = button(QStringLiteral("回到起点"), "restart");
-    replayRow->addWidget(play_, 1);
-    replayRow->addWidget(step_, 1);
-    replayRow->addWidget(restart_, 1);
-    sessionLayout->addLayout(replayRow);
-    closeReplay_ = button(QStringLiteral("关闭回放"), "closeReplay");
-    sessionLayout->addWidget(closeReplay_);
-    fileHint_ = label(QStringLiteral("未打开记录"), "caption");
-    fileHint_->setWordWrap(true);
-    sessionLayout->addWidget(fileHint_);
-    stack->addWidget(sessions);
-    auto* tip = label(QStringLiteral("模拟标定仅用于本机演示。\n连续扫描 50 组/s；1 Hz 是触发频率。"), "caption");
-    tip->setWordWrap(true);
-    tip->setContentsMargins(4, 1, 4, 0);
-    stack->addWidget(tip);
-    stack->addStretch();
+    record_->setMinimumWidth(102);
+    commands->addWidget(capture_);
+    commands->addWidget(edge_);
+    commands->addWidget(record_);
+    body->addWidget(operations);
 
-    auto* right = new QVBoxLayout;
-    right->setSpacing(12);
-    body->addLayout(right, 1);
-    auto* measurements = card();
-    auto* layout = new QVBoxLayout(measurements);
-    layout->setContentsMargins(14, 11, 14, 12);
-    layout->setSpacing(7);
-    auto* row = new QHBoxLayout;
-    row->setSpacing(9);
-    row->addWidget(label(QStringLiteral("当前测量"), "section"));
+    auto* summary = new QHBoxLayout;
+    summary->setSpacing(10);
+    auto* current = card();
+    current->setMinimumWidth(217);
+    auto* currentLayout = new QVBoxLayout(current);
+    currentLayout->setContentsMargins(13, 7, 13, 7);
+    currentLayout->setSpacing(3);
+    auto* currentHeader = new QHBoxLayout;
+    currentHeader->setSpacing(7);
+    currentHeader->addWidget(label(QStringLiteral("测量状态"), "caption"));
+    currentHeader->addStretch();
+    sampleHint_ = label({}, "caption");
+    currentHeader->addWidget(sampleHint_);
+    currentLayout->addLayout(currentHeader);
     stateBadge_ = label(QStringLiteral("待机"), "status");
     stateBadge_->setObjectName(QStringLiteral("measurementState"));
-    row->addWidget(stateBadge_);
-    row->addStretch();
-    sampleHint_ = label(QStringLiteral("—"), "caption");
-    row->addWidget(sampleHint_);
-    layout->addLayout(row);
+    currentLayout->addWidget(stateBadge_, 0, Qt::AlignLeft);
+    currentLayout->addStretch();
+    summary->addWidget(current, 3);
+    summary->addWidget(measurementTile(QStringLiteral("靶面 X"), QStringLiteral("mm"), "positionX", x_, "axisX"), 2);
+    summary->addWidget(measurementTile(QStringLiteral("靶面 Y"), QStringLiteral("mm"), "positionY", y_, "axisY"), 2);
+    summary->addWidget(measurementTile(QStringLiteral("原始电压总和"), QStringLiteral("V"), "sum", sum_, "number"), 2);
+    body->addLayout(summary);
 
-    auto* raw = new QHBoxLayout;
-    raw->setSpacing(7);
-    for (std::size_t i = 0; i < volts_.size(); ++i) {
-        const auto id = QByteArray("ai") + QByteArray::number(i);
-        raw->addWidget(measurementTile(QStringLiteral("AI %1").arg(i), QStringLiteral("V"),
-                                       id.constData(), volts_[i]), 1);
-    }
-    raw->addWidget(measurementTile(QStringLiteral("原始总和"), QStringLiteral("V"), "sum", sum_), 1);
-    layout->addLayout(raw);
-
-    auto* xy = new QHBoxLayout;
-    xy->setSpacing(7);
-    xy->addWidget(measurementTile(QStringLiteral("靶面 X"), QStringLiteral("mm"), "positionX", x_, "axisX"), 1);
-    xy->addWidget(measurementTile(QStringLiteral("靶面 Y"), QStringLiteral("mm"), "positionY", y_, "axisY"), 1);
-    layout->addLayout(xy);
-
-    auto* metadata = new QHBoxLayout;
-    metadata->setSpacing(7);
-    metadata->addWidget(measurementTile(QStringLiteral("采样序号"), {}, "sequence", sequence_, "meta"), 1);
-    metadata->addWidget(measurementTile(QStringLiteral("本地采样时间"), {}, "timestamp", timestamp_, "meta"), 2);
-    metadata->addWidget(measurementTile(QStringLiteral("触发编号"), {}, "triggerId", trigger_, "meta"), 1);
-    metadata->addWidget(measurementTile(QStringLiteral("标定版本"), {}, "calibration", calibration_, "meta"), 1);
-    layout->addLayout(metadata);
-    right->addWidget(measurements);
+    auto* charts = new QHBoxLayout;
+    charts->setSpacing(10);
+    auto* target = card();
+    auto* targetLayout = new QVBoxLayout(target);
+    targetLayout->setContentsMargins(11, 10, 11, 8);
+    targetLayout->setSpacing(7);
+    targetLayout->addLayout(chartTitle(QStringLiteral("01"), QStringLiteral("靶面位置"), QStringLiteral("XY / mm")));
+    spot_ = new SpotPlot;
+    targetLayout->addWidget(spot_, 1);
+    targetLayout->addWidget(legend(QStringLiteral(
+        "<span style='color:#ffb46b'>●</span> 当前帧 &nbsp;&nbsp; "
+        "<span style='color:#92a6c0'>●</span> 历史位置 &nbsp;&nbsp; 等比例坐标")));
+    charts->addWidget(target, 4);
 
     auto* history = card();
     auto* historyLayout = new QVBoxLayout(history);
-    historyLayout->setContentsMargins(14, 11, 14, 5);
-    historyLayout->setSpacing(3);
-    auto* historyRow = new QHBoxLayout;
-    historyRow->addWidget(label(QStringLiteral("靶面 XY 趋势"), "section"));
-    historyRow->addWidget(label(QStringLiteral("mm  ·  最近 12 秒"), "caption"));
-    historyRow->addStretch();
-    counts_ = label({}, "caption");
-    counts_->setObjectName(QStringLiteral("counts"));
-    historyRow->addWidget(counts_);
-    historyLayout->addLayout(historyRow);
-    auto* legend = new QLabel(QStringLiteral(
-        "<span style='color:#1c63b5'>● X</span> &nbsp; "
-        "<span style='color:#08796d'>● Y</span> &nbsp; "
-        "<span style='color:#a9571d'>× 无效</span>"));
-    legend->setContentsMargins(2, 0, 0, 0);
-    historyLayout->addWidget(legend);
+    historyLayout->setContentsMargins(11, 10, 11, 8);
+    historyLayout->setSpacing(7);
+    historyLayout->addLayout(chartTitle(QStringLiteral("02"), QStringLiteral("位置趋势"),
+                                       QStringLiteral("最近 12 秒 / mm")));
     trend_ = new TrendPlot;
     historyLayout->addWidget(trend_, 1);
-    right->addWidget(history, 1);
+    auto* historyFooter = new QHBoxLayout;
+    historyFooter->addWidget(legend(QStringLiteral(
+        "<span style='color:#ffb46b'>● X</span> &nbsp;&nbsp; "
+        "<span style='color:#b5a9ff'>● Y</span> &nbsp;&nbsp; "
+        "<span style='color:#ef9b74'>× 无效</span>")));
+    historyFooter->addStretch();
+    counts_ = label({}, "caption");
+    counts_->setObjectName(QStringLiteral("counts"));
+    historyFooter->addWidget(counts_);
+    historyLayout->addLayout(historyFooter);
+    charts->addWidget(history, 6);
+    body->addLayout(charts, 1);
 
-    notice_ = label(QStringLiteral("选择采集模式，或打开一份 .psdlog 记录。"), "notice");
+    auto* diagnostics = card();
+    auto* inputs = new QHBoxLayout(diagnostics);
+    inputs->setContentsMargins(9, 6, 9, 6);
+    inputs->setSpacing(3);
+    for (std::size_t i = 0; i < volts_.size(); ++i) {
+        const auto id = QByteArray("ai") + QByteArray::number(i);
+        inputs->addWidget(measurementTile(QStringLiteral("AI %1").arg(i), QStringLiteral("V"),
+                                          id.constData(), volts_[i], "channelValue", true), 1);
+    }
+    inputs->addWidget(rule());
+    inputs->addWidget(measurementTile(QStringLiteral("采样序号"), {}, "sequence", sequence_, "meta", true), 1);
+    inputs->addWidget(measurementTile(QStringLiteral("本地采样时间"), {}, "timestamp", timestamp_, "meta", true), 2);
+    inputs->addWidget(measurementTile(QStringLiteral("触发编号"), {}, "triggerId", trigger_, "meta", true), 1);
+    inputs->addWidget(measurementTile(QStringLiteral("标定版本"), {}, "calibration", calibration_, "meta", true), 2);
+    body->addWidget(diagnostics);
+
+    auto* playback = card();
+    auto* transport = new QHBoxLayout(playback);
+    transport->setContentsMargins(11, 7, 11, 7);
+    transport->setSpacing(7);
+    transport->addWidget(label(QStringLiteral("记录回放"), "section"));
+    transport->addSpacing(4);
+    open_ = button(QStringLiteral("打开记录…"), "openReplay");
+    play_ = button(QStringLiteral("播放"), "play");
+    step_ = button(QStringLiteral("单步"), "step");
+    restart_ = button(QStringLiteral("回到起点"), "restart");
+    closeReplay_ = button(QStringLiteral("关闭回放"), "closeReplay");
+    transport->addWidget(open_);
+    transport->addWidget(play_);
+    transport->addWidget(step_);
+    transport->addWidget(restart_);
+    transport->addWidget(closeReplay_);
+    fileHint_ = label({}, "caption");
+    fileHint_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    fileHint_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    transport->addWidget(fileHint_, 1);
+    body->addWidget(playback);
+
+    auto* messages = new QHBoxLayout;
+    messages->setContentsMargins(3, 0, 3, 0);
+    messages->setSpacing(9);
+    messages->addWidget(label(QStringLiteral("运行消息"), "caption"));
+    notice_ = label(QStringLiteral("准备就绪。开始模拟采集，或打开一份 .psdlog 记录。"), "notice");
     notice_->setObjectName(QStringLiteral("notice"));
-    notice_->setContentsMargins(20, 0, 20, 7);
-    shell->addWidget(notice_);
+    notice_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    messages->addWidget(notice_, 3);
+    qualityDetail_ = label({}, "notice");
+    qualityDetail_->setObjectName(QStringLiteral("qualityDetail"));
+    qualityDetail_->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+    qualityDetail_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    messages->addWidget(qualityDetail_, 2);
+    body->addLayout(messages);
 }
 
 void MainWindow::connectUi()
@@ -349,6 +472,7 @@ void MainWindow::connectUi()
     connect(worker_, &SessionWorker::clearScreen, this, [this] {
         latest_.reset();
         validCount_ = invalidCount_ = 0;
+        spot_->clear();
         trend_->clear();
         refreshSample();
     });
@@ -458,9 +582,11 @@ void MainWindow::refreshButtons()
 
     capture_->setText(live ? QStringLiteral("停止采集") : QStringLiteral("开始采集"));
     capture_->setEnabled(!replay);
+    styleTone(capture_, live ? "stop" : "neutral");
     edge_->setEnabled(live && mode == Mode::External);
     record_->setEnabled(live);
     record_->setText(state_.recordingPath.isEmpty() ? QStringLiteral("开始录制…") : QStringLiteral("停止录制"));
+    styleTone(record_, state_.recordingPath.isEmpty() ? "neutral" : "recording");
     open_->setEnabled(!live && !playing);
     play_->setEnabled(paused || playing);
     play_->setText(playing ? QStringLiteral("暂停") : QStringLiteral("播放"));
@@ -477,10 +603,11 @@ void MainWindow::refreshButtons()
                                       QStringLiteral("已结束");
         sourceBadge_->setText(QStringLiteral("记录回放  ·  %1").arg(status));
     }
+    styleTone(sourceBadge_, live ? "good" : replay ? "replay" : "neutral");
     const auto path = replay ? state_.replayPath : state_.recordingPath;
-    fileHint_->setText(replay ? QStringLiteral("%1\n%2 · 原时序").arg(fileLabel(path), modeLabel(state_.mode)) :
+    fileHint_->setText(replay ? QStringLiteral("%1  ·  %2  ·  原时序").arg(fileLabel(path, 36), modeLabel(state_.mode)) :
                        path.isEmpty() ? QStringLiteral("未打开记录") :
-                                        QStringLiteral("● 录制中：%1").arg(fileLabel(path)));
+                                        QStringLiteral("● 录制中：%1").arg(fileLabel(path, 36)));
     fileHint_->setToolTip(path);
 }
 
@@ -498,6 +625,7 @@ void MainWindow::showObservation(const Observation& observation, Ns liveAge)
     initialAgeNs_ = liveAge;
     arrival_.start();
     observation.xyMm ? ++validCount_ : ++invalidCount_;
+    spot_->append(observation);
     trend_->append(observation, state_.mode);
     refreshSample();
 }
@@ -541,6 +669,14 @@ void MainWindow::refreshSample()
     const auto xy = sample && !expired_ ? sample->xyMm : std::nullopt;
     x_->setText(xy ? QString::number((*xy)[0], 'f', 3) : dash);
     y_->setText(xy ? QString::number((*xy)[1], 'f', 3) : dash);
+    spot_->setCurrent(xy);
+    const bool invalid = sample && !sample->xyMm;
+    const auto detail = invalid ? qualityDetail(sample->quality) :
+        expired_ ? (triggered ? QStringLiteral("上一发已过期，等待下一发触发。") :
+                               QStringLiteral("连续数据超时，已清除当前坐标。")) : QString{};
+    qualityDetail_->setText(detail);
+    qualityDetail_->setToolTip(detail);
+    styleTone(qualityDetail_, invalid ? "fault" : "neutral");
     sequence_->setText(scan ? QString::number(scan->sequence) : dash);
     trigger_->setText(sample && sample->trigger ? QString::number(*sample->trigger) : dash);
     const auto version = state_.calibration;

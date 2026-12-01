@@ -1,4 +1,5 @@
 #include "app/mainwindow.hpp"
+#include "app/spotplot.hpp"
 
 #include <QComboBox>
 #include <QDir>
@@ -60,21 +61,29 @@ void UiTests::liveRecordAndReplay()
     MainWindow window;
     window.setAttribute(Qt::WA_DontShowOnScreen);
     window.show();
+    auto* spot = ui<SpotPlot>(window, "spotPlot");
 
     button(window, "capture")->click();
     QTRY_VERIFY(value(window, "positionX") != blank);
+    QVERIFY(spot->hasCurrentSample());
     QCOMPARE(value(window, "measurementState"), QStringLiteral("有效"));
     QVERIFY(value(window, "sum").toDouble() > 1);
     QCOMPARE(value(window, "triggerId"), blank);
     if (!screenshotDir.isEmpty()) {
-        QTest::qWait(3'000);
+        QTest::qWait(6'500);
         QVERIFY(window.grab().save(QDir(screenshotDir).filePath(QStringLiteral("psd-live.png"))));
+        const auto originalSize = window.size();
+        window.resize(window.minimumSize());
+        QCoreApplication::processEvents();
+        QVERIFY(window.grab().save(QDir(screenshotDir).filePath(QStringLiteral("psd-compact.png"))));
+        window.resize(originalSize);
     }
 
     select(window, "scenario", static_cast<int>(Scenario::Dark));
     QTRY_COMPARE(value(window, "measurementState"), QStringLiteral("无有效光"));
     QCOMPARE(value(window, "positionX"), blank);
     QCOMPARE(value(window, "positionY"), blank);
+    QVERIFY(!spot->hasCurrentSample());
     QVERIFY(value(window, "ai0") != blank);
     button(window, "capture")->click();
     QTRY_COMPARE(value(window, "sourceBadge"), QStringLiteral("待机"));
@@ -90,8 +99,10 @@ void UiTests::liveRecordAndReplay()
     QTRY_COMPARE(value(window, "triggerId"), QStringLiteral("1"));
     const auto firstX = value(window, "positionX");
     QVERIFY(firstX != blank);
+    QVERIFY(spot->hasCurrentSample());
     const auto firstVersion = value(window, "calibration");
     QTRY_COMPARE_WITH_TIMEOUT(value(window, "positionX"), blank, 1'000);
+    QVERIFY(!spot->hasCurrentSample());
     QVERIFY(value(window, "ai0") != blank);
 
     select(window, "scenario", static_cast<int>(Scenario::ShortPulse));
@@ -99,6 +110,7 @@ void UiTests::liveRecordAndReplay()
     QTRY_COMPARE(value(window, "triggerId"), QStringLiteral("2"));
     QCOMPARE(value(window, "measurementState"), QStringLiteral("稳定窗内无完整四路扫描"));
     QCOMPARE(value(window, "positionX"), blank);
+    QVERIFY(!spot->hasCurrentSample());
 
     select(window, "scenario", static_cast<int>(Scenario::Nominal));
     button(window, "edge")->click();
@@ -115,10 +127,12 @@ void UiTests::liveRecordAndReplay()
     button(window, "step")->click();
     QTRY_COMPARE(value(window, "triggerId"), QStringLiteral("1"));
     QCOMPARE(value(window, "positionX"), firstX);
+    QVERIFY(spot->hasCurrentSample());
     button(window, "step")->click();
     QTRY_COMPARE(value(window, "triggerId"), QStringLiteral("2"));
     QCOMPARE(value(window, "positionX"), blank);
     QCOMPARE(value(window, "measurementState"), QStringLiteral("稳定窗内无完整四路扫描"));
+    QVERIFY(!spot->hasCurrentSample());
     if (!screenshotDir.isEmpty())
         QVERIFY(window.grab().save(QDir(screenshotDir).filePath(QStringLiteral("psd-replay.png"))));
     button(window, "restart")->click();

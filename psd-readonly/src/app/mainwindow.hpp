@@ -11,6 +11,7 @@ class QPushButton;
 
 namespace psd {
 
+class SpotPlot;
 class TrendPlot;
 
 class MainWindow final : public QMainWindow {
@@ -65,6 +66,7 @@ private:
     QLabel* stateBadge_{};
     QLabel* sampleHint_{};
     QLabel* notice_{};
+    QLabel* qualityDetail_{};
     QLabel* counts_{};
     std::array<QLabel*, 4> volts_{};
     QLabel* sum_{};
@@ -74,6 +76,7 @@ private:
     QLabel* timestamp_{};
     QLabel* trigger_{};
     QLabel* calibration_{};
+    SpotPlot* spot_{};
     TrendPlot* trend_{};
 };
 
