@@ -231,6 +231,8 @@ void SessionWorker::openReplay(const QString& path)
     processor_.emplace(std::move(candidate));
     reader_ = std::move(reader);
     next_.reset();
+    rawReplayDisplay_.reset();
+    rawReplayAnomaly_.reset();
     playPositionNs_ = 0;
     state_ = {Activity::ReplayPaused, session.mode, session.calibration.version,
               session.originUtcMs, path, {}, session.artInput};
@@ -254,6 +256,8 @@ void SessionWorker::closeReplay()
     reader_.reset();
     processor_.reset();
     next_.reset();
+    rawReplayDisplay_.reset();
+    rawReplayAnomaly_.reset();
     state_ = {};
     emit clearScreen();
     emit stateChanged(state_);
@@ -278,6 +282,7 @@ void SessionWorker::togglePlayback()
 {
     if (state_.activity == Activity::ReplayPlaying) {
         playPositionNs_ = playbackNow();
+        publishRawReplay();
         setReplayActivity(Activity::ReplayPaused);
     } else if (state_.activity == Activity::ReplayPaused && next_) {
         clock_.start();
@@ -311,18 +316,45 @@ void SessionWorker::pumpReplay()
             consumeReplay();
         return;
     }
-    const auto elapsed = clock_.nsecsElapsed();
-    if (elapsed - lastUiNs_ < artUiInterval)
-        return;
-    std::optional<Observation> display;
-    for (int i = 0; i < 1'024 && next_ && next_->availableNs <= target; ++i) {
-        display = *next_;
+    // Advance on every worker tick; 25 Hz is a display limit, not a replay limit.
+    // Bound each pump so pause/close requests can still be processed.
+    QElapsedTimer budget;
+    budget.start();
+    for (int i = 0; i < 4'096 && next_ && next_->availableNs <= target; ++i) {
+        if ((i % 64) == 0 && budget.nsecsElapsed() >= 4 * ms)
+            break;
+        rawReplayDisplay_ = *next_;
+        if (next_->quality != Quality::RawOnly)
+            rawReplayAnomaly_ = *next_;
         consumeReplay(false);
     }
-    if (display) {
-        lastUiNs_ = elapsed;
-        emit observation(*display, 0);
+    if (clock_.nsecsElapsed() - lastUiNs_ >= artUiInterval)
+        publishRawReplay();
+    // When parsing falls behind, yield to queued UI commands before the next
+    // chunk instead of waiting a full polling interval with frames already due.
+    if (next_ && next_->availableNs <= target && !rawReplayCatchUpQueued_) {
+        rawReplayCatchUpQueued_ = true;
+        QTimer::singleShot(0, this, [this] {
+            rawReplayCatchUpQueued_ = false;
+            if (state_.activity == Activity::ReplayPlaying && state_.artInput)
+                pumpReplay();
+        });
     }
+}
+
+void SessionWorker::publishRawReplay()
+{
+    if (!rawReplayDisplay_)
+        return;
+    lastUiNs_ = clock_.nsecsElapsed();
+    // Retain one anomaly marker per display batch without making the front panel
+    // lag behind the newest scan or flooding the GUI with raw data.
+    if (rawReplayAnomaly_ && rawReplayAnomaly_->scan && rawReplayDisplay_->scan &&
+        rawReplayAnomaly_->scan->sequence != rawReplayDisplay_->scan->sequence)
+        emit observation(*rawReplayAnomaly_, 0);
+    emit observation(*rawReplayDisplay_, 0);
+    rawReplayDisplay_.reset();
+    rawReplayAnomaly_.reset();
 }
 
 void SessionWorker::consumeReplay(bool publish)
@@ -344,6 +376,7 @@ void SessionWorker::consumeReplay(bool publish)
 
 void SessionWorker::endReplay(const QString& error)
 {
+    publishRawReplay();
     next_.reset();
     reader_.reset();
     setReplayActivity(Activity::ReplayEnded);

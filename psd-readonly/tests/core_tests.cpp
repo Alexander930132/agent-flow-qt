@@ -30,6 +30,7 @@ class CoreTests final : public QObject {
 private slots:
     void calibrationAndInvalidData();
     void oneCoherentScanPerTrigger();
+    void gapsWithinShotDoNotProducePosition();
     void simulatedClocksAndLossOfLight();
     void logRoundTripAndTruncation();
     void artRawLogAndInterruption();
@@ -118,6 +119,24 @@ void CoreTests::oneCoherentScanPerTrigger()
     QVERIFY(partial);
     QCOMPARE(partial->quality, Quality::WindowIncomplete);
     QVERIFY(!partial->xyMm);
+}
+
+void CoreTests::gapsWithinShotDoNotProducePosition()
+{
+    Processor processor(session(Mode::External));
+    QString error;
+    const Shot gap{1, second, second + 500 * us, true, Interval{100 * us, 400 * us},
+                   {scan(30, second + 110 * us, 30 * us), scan(32, second + 180 * us, 30 * us)}};
+    const auto invalid = processor.accept(gap, &error);
+    QVERIFY2(invalid && invalid->scan && invalid->rawSumV, qPrintable(error));
+    QCOMPARE(invalid->quality, Quality::WindowIncomplete);
+    QVERIFY(!invalid->xyMm);
+
+    const Shot recovered{3, 2 * second, 2 * second + 500 * us, true, Interval{100 * us, 400 * us},
+                         {scan(100, 2 * second + 110 * us, 30 * us), scan(101, 2 * second + 180 * us, 30 * us)}};
+    const auto valid = processor.accept(recovered, &error);
+    QVERIFY2(valid && valid->xyMm, qPrintable(error));
+    QCOMPARE(valid->quality, Quality::Valid);
 }
 
 void CoreTests::simulatedClocksAndLossOfLight()

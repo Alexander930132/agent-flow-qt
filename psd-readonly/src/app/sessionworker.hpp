@@ -57,6 +57,7 @@ private:
     void pumpLive();
     void pumpReplay();
     void consumeReplay(bool publish = true);
+    void publishRawReplay();
     void beginSession(std::unique_ptr<CaptureSource> source, Session session);
     void endLive(const QString& interruption = {});
     void finishRecording(const QString& interruption = {});
@@ -76,6 +77,9 @@ private:
     Ns lastUiNs_{};
     std::unique_ptr<LogReader> reader_;
     std::optional<Observation> next_;
+    std::optional<Observation> rawReplayDisplay_;
+    std::optional<Observation> rawReplayAnomaly_;
+    bool rawReplayCatchUpQueued_{};
     Ns playPositionNs_{};
 };
 

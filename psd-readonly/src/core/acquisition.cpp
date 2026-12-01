@@ -85,13 +85,13 @@ Position inspectRawArtScan(const Scan& scan)
     return {Quality::RawOnly};
 }
 
-Observation observeShot(const Shot& shot, const Calibration& calibration)
+Observation observeShot(const Shot& shot, const Calibration& calibration, bool complete)
 {
     Observation result{};
     result.availableNs = shot.closedNs;
     result.trigger = shot.trigger;
     result.edgeNs = shot.edgeNs;
-    result.quality = !shot.complete ? Quality::WindowIncomplete :
+    result.quality = !complete ? Quality::WindowIncomplete :
                      !shot.stable ? Quality::WindowUnverified : Quality::NoCoherentScan;
 
     const Ns begin = shot.stable ? shot.edgeNs + shot.stable->beginNs : shot.edgeNs;
@@ -103,7 +103,7 @@ Observation observeShot(const Shot& shot, const Calibration& calibration)
     for (const auto& scan : shot.scans) {
         const Ns last = lastConversion(scan);
         const Ns distance = std::abs(scan.firstNs + (last - scan.firstNs) / 2 - target);
-        const bool coherent = shot.complete && shot.stable && scan.offsetsNs &&
+        const bool coherent = complete && shot.stable && scan.offsetsNs &&
                               scan.firstNs >= begin && last < end &&
                               last - scan.firstNs <= calibration.maxScanSpanNs;
         const auto pos = coherent ? measure(scan, calibration) : Position{Quality::NoCoherentScan};
@@ -249,11 +249,18 @@ std::optional<Observation> Processor::accept(const Event& event, QString* error)
         if (shot.stable && (shot.stable->beginNs < 0 || shot.stable->beginNs >= shot.stable->endNs ||
                             shot.stable->endNs > now - shot.edgeNs))
             return fail("稳定窗超出了本次触发的采集范围。");
+        std::optional<Id> previousInShot;
+        bool gapInShot = false;
         for (const auto& frame : shot.scans) {
             if (!checkOrder(frame) || frame.firstNs < shot.edgeNs || lastConversion(frame) > now)
                 return fail("触发内的采样序号或采样时间有误。");
+            if (previousInShot && frame.sequence - *previousInShot != 1)
+                gapInShot = true;
+            previousInShot = frame.sequence;
         }
-        result = observeShot(shot, session_.calibration);
+        // A jump between shots is legal; a missing scan within a reported window
+        // means that its acquisition coverage cannot be trusted.
+        result = observeShot(shot, session_.calibration, shot.complete && !gapInShot);
         lastTrigger_ = shot.trigger;
     }
     lastEventNs_ = now;

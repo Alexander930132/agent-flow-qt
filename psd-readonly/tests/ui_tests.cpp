@@ -48,6 +48,7 @@ private slots:
     void bundledExample();
     void artDeviceSelection();
     void artRawReplay();
+    void denseArtReplayReachesEnd();
     void installedArtDriverProbe();
 };
 
@@ -236,6 +237,46 @@ void UiTests::artRawReplay()
     QCOMPARE(value(window, "positionY"), blank);
     QVERIFY(!ui<SpotPlot>(window, "spotPlot")->hasCurrentSample());
     QVERIFY(ui<QLabel>(window, "timestamp")->toolTip().contains(QStringLiteral("主机估计")));
+}
+
+void UiTests::denseArtReplayReachesEnd()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto file = dir.filePath(QStringLiteral("dense-art.psdlog"));
+    const ArtInput art{QStringLiteral("Dev8"), QStringLiteral("USB3150"), {0, 1, 2, 3}, 62'500, {}};
+    LogWriter writer;
+    QString error;
+    QVERIFY2(writer.open(file, {Mode::Continuous, QStringLiteral("ART-DAQ"), 1'790'000'000'000,
+                               uncalibratedArtInput(), art}, &error), qPrintable(error));
+    constexpr Id total = 25'000;
+    constexpr Id clipped = total - 1;
+    for (Id sample = 1; sample <= total; ++sample) {
+        const double voltage = sample == clipped ? 10.0 : 1.0;
+        QVERIFY2(writer.append(Scan{sample, Ns(sample - 1) * 16 * us, {voltage, 2, 3, 4}, {}}, &error),
+                 qPrintable(error));
+    }
+    QVERIFY2(writer.finish(&error), qPrintable(error));
+
+    SessionWorker worker;
+    QSignalSpy samples(&worker, &SessionWorker::observation);
+    QSignalSpy states(&worker, &SessionWorker::stateChanged);
+    worker.openReplay(file);
+    worker.togglePlayback();
+    QTRY_VERIFY_WITH_TIMEOUT(!states.isEmpty() &&
+        qvariant_cast<ViewState>(states.last()[0]).activity == Activity::ReplayEnded, 2'500);
+    QVERIFY(!samples.isEmpty());
+    const auto last = qvariant_cast<Observation>(samples.last()[0]);
+    QVERIFY(last.scan && !last.xyMm);
+    QCOMPARE(last.scan->sequence, total);
+    bool sawClipping = false;
+    for (const auto& sample : samples) {
+        const auto observation = qvariant_cast<Observation>(sample[0]);
+        sawClipping |= observation.scan && observation.scan->sequence == clipped &&
+                       observation.quality == Quality::Saturated;
+    }
+    QVERIFY(sawClipping);
+    QVERIFY(samples.size() < 200); // Recording density must not become repaint rate.
 }
 
 void UiTests::installedArtDriverProbe()
