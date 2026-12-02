@@ -6,6 +6,8 @@ v0.2.0 使用深色双图前面板。左图以相同的毫米刻度显示靶面 
 
 v0.3.0 的顶部 **ART 数采…** 提供刷新设备、四路差分输入、每通道采样率及连续接入入口。ART 原始会话和回放显示电压趋势；没有真实标定时，靶面坐标留空。接线确认、参数范围及旧 LabVIEW 功能对照见 [ART 接入说明](docs/art-ai.md)。
 
+第一次用 Qt Creator？看 [LabVIEW 测控工程师的 Qt 入门](docs/qt-for-labview.md)：安装选项、打开前面板、跟读一次采集和第一个小练习。
+
 ## 打开和试用
 
 Windows x64：解压运行包，双击其中的 `PsdReadOnly.exe`。从源码构建时，下方的打包命令默认生成 `dist/PsdReadOnly-win64/`。移动程序时请保留同目录的 Qt DLL 和 `platforms` 子目录；如果系统缺少 MSVC 运行库，安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vc14/vc_redist.x64.exe)。
@@ -19,12 +21,12 @@ Windows x64：解压运行包，双击其中的 `PsdReadOnly.exe`。从源码构
 
 ## 编译和测试
 
-需要 CMake 3.22+、C++17 编译器和 Qt 6.5+ 的 Core、Widgets（启用测试时还需 Test）。从仓库根目录进入 `psd-readonly/` 再执行下列命令。Windows 示例使用 Qt 6.8.3 和 MSVC x64：
+需要 CMake 3.22+、C++17 编译器和 Qt 6.5+ 的 Core、Widgets（启用测试时还需 Test）。下面在已加载 MSVC x64 环境的开发者 PowerShell 中使用 Qt 6.8.3 和 Ninja；先确认 CMake、Ninja 已加入 PATH，并切到 `psd-readonly/`：
 
 ```powershell
 $qt = 'C:/Qt/6.8.3/msvc2022_64'  # 改为实际安装目录
 $env:PATH = "$qt/bin;$env:PATH"
-cmake -S . -B build -A x64 "-DCMAKE_PREFIX_PATH=$qt"
+cmake -S . -B build -G "Ninja Multi-Config" "-DCMAKE_PREFIX_PATH=$qt"
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 .\scripts\package-windows.ps1 -QtRoot $qt

@@ -229,6 +229,7 @@ bool LogWriter::open(const QString& path, const Session& session, QString* error
     if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return fail(error, QStringLiteral("无法创建录制（不会覆盖已有文件）：%1").arg(file_.errorString()));
     count_ = 0;
+    // 文件头保存录制当时的输入或标定快照，回放不会借用当前界面设置来解释旧样本。
     QJsonObject header{{"kind", "header"}, {"format", formatName}, {"schema", schema},
                        {"algorithm", session.artInput ? rawAlgorithm : algorithm},
                        {"mode", modeKey(session.mode)}, {"source", session.source},

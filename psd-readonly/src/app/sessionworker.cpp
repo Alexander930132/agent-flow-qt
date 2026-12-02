@@ -17,6 +17,7 @@ SessionWorker::SessionWorker(QObject* parent) : QObject(parent), timer_(new QTim
     qRegisterMetaType<Observation>();
     qRegisterMetaType<ArtDiscovery>();
     timer_->setTimerType(Qt::PreciseTimer);
+    // 8 ms 是软件轮询与回放的调度节拍；实卡各扫描的间隔由 ART-DAQ 采样时钟决定。
     timer_->setInterval(8);
     connect(timer_, &QTimer::timeout, this, &SessionWorker::pump);
 }
@@ -60,6 +61,7 @@ void SessionWorker::startArt(const ArtInput& input)
 void SessionWorker::beginSession(std::unique_ptr<CaptureSource> source, Session session)
 {
     source_ = std::move(source);
+    // 会话开始时固定输入配置和标定；处理器与记录都用这份会话信息解释原始扫描。
     processor_.emplace(session);
     clock_.start();
     lastUiNs_ = -artUiInterval;
@@ -161,6 +163,7 @@ void SessionWorker::pumpLive()
 {
     const bool art = state_.artInput.has_value();
     std::optional<Observation> display;
+    // 像生产者循环读取一批就绪数据，逐事件判定质量；录制写原始 Event，界面收处理后的 Observation。
     for (const auto& event : source_->poll(clock_.nsecsElapsed())) {
         QString error;
         const auto result = processor_->accept(event, &error);
@@ -188,6 +191,7 @@ void SessionWorker::pumpLive()
         return;
     }
     const auto now = clock_.nsecsElapsed();
+    // ART 前面板只接收最新结果，最多约 25 次/秒；上方录制仍逐条写入已取到的事件。
     if (display && now - lastUiNs_ >= artUiInterval) {
         lastUiNs_ = now;
         // Hardware sample spacing is known; the PC wall/monotonic anchor is approximate.
@@ -218,6 +222,7 @@ void SessionWorker::openReplay(const QString& path)
         emit notice(error, true);
         return;
     }
+    // 回放用文件头中的会话配置走同一个 Processor，使文件里的标定和采集时序得以复现。
     Processor candidate(session);
     std::optional<Observation> firstResult;
     if (read == LogReader::Read::EventReady) {

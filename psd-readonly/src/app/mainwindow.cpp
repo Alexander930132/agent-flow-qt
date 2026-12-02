@@ -270,6 +270,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), worker_(new Sessi
 {
     buildUi();
     connectUi();
+    // 窗口留在 GUI 线程；采集会话和它的定时器移到后台，驱动与文件 I/O 不占用前面板的事件循环。
     worker_->moveToThread(&workerThread_);
     connect(&workerThread_, &QThread::finished, worker_, &QObject::deleteLater);
     workerThread_.start();
@@ -278,6 +279,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), worker_(new Sessi
 
 MainWindow::~MainWindow()
 {
+    // 先在后台线程停止会话、写完记录，再退出线程，避免直接关闭窗口时留下未收尾的文件。
     QMetaObject::invokeMethod(worker_, [this] { worker_->shutdown(); }, Qt::BlockingQueuedConnection);
     workerThread_.quit();
     workerThread_.wait();
@@ -285,6 +287,7 @@ MainWindow::~MainWindow()
 
 void MainWindow::buildUi()
 {
+    // 这里对应 LabVIEW 前面板：直接创建控件并交给布局管理，本工程没有 Qt Designer 的 .ui 文件。
     const auto version = QStringLiteral(PSD_APP_VERSION);
     setWindowTitle(QStringLiteral("PSD 单镜采集台 · v%1").arg(version));
     setMinimumSize(995, 650);
@@ -503,6 +506,7 @@ void MainWindow::buildUi()
 
 void MainWindow::connectUi()
 {
+    // 后台发出状态、样本和通知信号；跨线程连接默认排队，由 GUI 线程更新控件。
     connect(worker_, &SessionWorker::stateChanged, this, &MainWindow::setState);
     connect(worker_, &SessionWorker::observation, this, &MainWindow::showObservation);
     connect(worker_, &SessionWorker::notice, this, &MainWindow::showNotice);
@@ -750,6 +754,7 @@ void MainWindow::refreshSample()
     for (std::size_t i = 0; i < volts_.size(); ++i)
         volts_[i]->setText(scan && std::isfinite(scan->volts[i]) ? QString::number(scan->volts[i], 'f', 4) : dash);
     sum_->setText(sample && sample->rawSumV ? QString::number(*sample->rawSumV, 'f', 4) : dash);
+    // 原始电压和有效坐标分别显示：保留诊断读数时，也可以清空已过期或无效的当前 XY。
     const auto xy = sample && !expired_ ? sample->xyMm : std::nullopt;
     x_->setText(xy ? QString::number((*xy)[0], 'f', 3) : dash);
     y_->setText(xy ? QString::number((*xy)[1], 'f', 3) : dash);

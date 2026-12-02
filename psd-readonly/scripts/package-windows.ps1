@@ -33,4 +33,5 @@ Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $outputPath
 $docsPath = Join-Path $outputPath 'docs'
 New-Item -ItemType Directory -Path $docsPath -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $project 'docs/art-ai.md') -Destination $docsPath
+Copy-Item -LiteralPath (Join-Path $project 'docs/qt-for-labview.md') -Destination $docsPath
 Get-Item -LiteralPath $exe

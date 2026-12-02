@@ -199,6 +199,7 @@ struct ArtDaqSource::Impl {
     Task handle{};
     bool started{};
 
+    // 类似 VI 退出时的 Stop/Clear 分支：任务跟随对象生命周期，初始化中途失败也会释放已创建的任务。
     ~Impl()
     {
         if (handle) {

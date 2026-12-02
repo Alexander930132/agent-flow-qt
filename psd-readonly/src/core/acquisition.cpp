@@ -100,6 +100,7 @@ Observation observeShot(const Shot& shot, const Calibration& calibration)
     const Scan* selected = nullptr;
     int bestRank = -1;
     Ns bestDistance = std::numeric_limits<Ns>::max();
+    // 每发只选一组完整扫描。四路转换都在已确认的稳定窗内，才有资格计算这一发的 XY。
     for (const auto& scan : shot.scans) {
         const Ns last = lastConversion(scan);
         const Ns distance = std::abs(scan.firstNs + (last - scan.firstNs) / 2 - target);
@@ -238,6 +239,7 @@ std::optional<Observation> Processor::accept(const Event& event, QString* error)
             return fail("连续扫描与采集模式不符，或采样序号／时间有误。");
         if (session_.artInput && scan->offsetsNs)
             return fail("ART 原始电压记录不应包含未经测定的逐路转换时间。");
+        // ART 连续原始模式仅检查数据和量程；没有真实标定时不套用模拟器的坐标换算。
         const auto pos = session_.artInput ? inspectRawArtScan(*scan) : measure(*scan, session_.calibration);
         result = {pos.quality, lastConversion(*scan), {}, {}, *scan, rawSum(*scan), pos.xyMm};
     } else {

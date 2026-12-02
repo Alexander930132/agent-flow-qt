@@ -27,6 +27,7 @@ private:
     void request(F action)
     {
         auto* worker = worker_;
+        // 像事件结构向队列投递命令：在后台执行 action，按钮回调无需等待采集完成。
         QMetaObject::invokeMethod(worker, [worker, action] { action(*worker); }, Qt::QueuedConnection);
     }
 

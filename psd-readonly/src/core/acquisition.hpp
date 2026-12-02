@@ -29,6 +29,7 @@ struct Scan {
     Id sequence{};
     Ns firstNs{};  // Time of the first conversion relative to the session clock.
     std::array<double, 4> volts{};  // Physical input order. Missing values are NaN.
+    // 各通道相对 firstNs 的转换偏移。未知时留空；全填 0 会把未知误当成同步采样。
     std::optional<std::array<Ns, 4>> offsetsNs;  // In input order, at least one zero.
 };
 
@@ -103,8 +104,7 @@ class Processor {
 public:
     explicit Processor(Session session);
     const Session& session() const { return session_; }
-    // A false return denotes a malformed stream, not a failed measurement.
-    // Failed measurements return an Observation with blank XY and a reason.
+    // nullopt 表示数据流结构有错，例如序号倒退；失光或削顶仍返回 Observation，XY 留空并带质量原因。
     std::optional<Observation> accept(const Event& event, QString* error);
 
 private:
@@ -116,8 +116,8 @@ private:
     Id lastTrigger_{};
 };
 
-// Read-only device seam. A real adapter forms events from device counts and
-// captured trigger edges; poll() obtains ready data and is not a sampling clock.
+// 只读采集接口：模拟器和设备适配器都产出 Event，处理器无需知道数据来自哪张卡。
+// poll() 取已经准备好的数据；板卡定时和触发仍由设备侧负责。
 class CaptureSource {
 public:
     virtual ~CaptureSource() = default;
